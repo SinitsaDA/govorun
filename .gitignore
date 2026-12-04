@@ -18,6 +18,30 @@ vendor/
 *.onnx.gz
 *.a
 *.dylib
+*.so
+
+# Rust / Windows build artifacts
+windows/target/
+*.exe
+*.msi
+*.pdb
+*.lib
+*.dll
+*.zip
+
+# Android build artifacts & generated native libs/assets
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/tinyasr-jni/target/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/models/
+android/app/src/main/assets/TinyASRBuildInfo.json
+*.apk
+*.aab
+*.jks
+*.keystore
 
 # Secrets / local env
 .env
