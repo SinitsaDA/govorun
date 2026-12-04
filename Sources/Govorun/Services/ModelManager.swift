@@ -284,7 +284,7 @@ final class ModelManager: ObservableObject {
             modelsReq.setValue("Govorun/1.1", forHTTPHeaderField: "User-Agent")
             modelsReq.timeoutInterval = 15
 
-            var commitReq = URLRequest(url: URL(string: "https://api.github.com/repos/dkaraush/tinyasr/commits?path=src&per_page=1")!)
+            var commitReq = URLRequest(url: URL(string: "https://api.github.com/repos/dkaraush/tinyasr/commits?per_page=1")!)
             commitReq.setValue("Govorun/1.1", forHTTPHeaderField: "User-Agent")
             commitReq.timeoutInterval = 15
 
