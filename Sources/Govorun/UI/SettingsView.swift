@@ -376,10 +376,15 @@ struct SettingsView: View {
                                 PermissionsManager.requestAccessibilityPrompt()
                             }
                             .controlSize(.small)
-                            Button("Открыть настройки") {
+                            Button("Настройки") {
                                 PermissionsManager.openAccessibilitySettings()
                             }
                             .controlSize(.small)
+                            Button("Сбросить") {
+                                PermissionsManager.resetAccessibilityAndOpenSettings()
+                            }
+                            .controlSize(.small)
+                            .help("Сбросить залипшую запись Универсального доступа после обновления и открыть настройки")
                         }
                     }
                 }

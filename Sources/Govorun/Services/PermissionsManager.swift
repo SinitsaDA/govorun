@@ -42,6 +42,17 @@ enum PermissionsManager {
         }
     }
 
+    static func resetAccessibilityAndOpenSettings() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "ru.sinitsada.Govorun"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        proc.arguments = ["reset", "Accessibility", bundleID]
+        try? proc.run()
+        proc.waitUntilExit()
+        requestAccessibilityPrompt()
+        openAccessibilitySettings()
+    }
+
     static func openLoginItemsSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
             NSWorkspace.shared.open(url)

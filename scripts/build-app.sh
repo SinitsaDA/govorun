@@ -100,8 +100,17 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "==> Подпись приложения (ad-hoc codesign)..."
-codesign --force --deep --sign - "$APP_DIR"
+SIGN_ID="${GOVORUN_CODESIGN_ID:-}"
+if [ -z "$SIGN_ID" ]; then
+    if security find-identity -v -p codesigning 2>/dev/null | grep -q '"Govorun Local Dev"'; then
+        SIGN_ID="Govorun Local Dev"
+    else
+        SIGN_ID="-"
+    fi
+fi
+
+echo "==> Подпись приложения ($SIGN_ID)..."
+codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
 
 echo "==> Готово! Размер бандла:"
 du -sh "$APP_DIR"
