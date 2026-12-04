@@ -12,6 +12,12 @@
   - Вкладка **«Модели»**: проверка обновлений `dkaraush/tinyasr`, скачивание любых языковых моделей + `Silero VAD` с проверкой HTTPS-хостов GitHub, Path Traversal, Git blob SHA-1 и защитой от gzip-бомб.
   - Памятка `КАК ОТКРЫТЬ.txt` внутри DMG + приветствие про «Конфиденциальность и безопасность» при первом запуске.
   - Репозитории синхронизированы: приватный Gitea (`gitea`) и публичный GitHub (`https://github.com/SinitsaDA/govorun`, Release `v1.1.0`).
+- **Готово (Android v1.1.0):**
+  - Нативное Kotlin + Jetpack Compose приложение **Govorun** (`ru.sinitsada.govorun`) в подпапке `android/`.
+  - Rust JNI-обёртка `android/tinyasr-jni/` (`libtinyasr.so` под `arm64-v8a` и `armeabi-v7a` с привязкой рабочего потока к большим ядрам CPU по `cpu_capacity`).
+  - Системная голосовая клавиатура (`GovorunImeService` / IME) с 5 живыми анимациями записи, выбором языка, отменой записи, возвратом к обычной клавиатуре, пробелом, удалением (с автоповтором) и умным Enter.
+  - Основное приложение с 4 вкладками: **Старт** (пошаговая настройка разрешений и клавиатуры + поле для теста), **Настройки** (языки, режим нажатие/удержание, анимации с живым предпросмотром, словарь автозамен, точность beam 4/1), **Модели** (встроенная `en-ru-uk` + `silero_vad.onnx`, загрузка остальных моделей `dkaraush/tinyasr` с проверкой HTTPS allowlist, Path Traversal, Git blob SHA-1 и лимитами распаковки), **История**.
+  - Автоматическая сборка `.apk` через GitHub Actions (`.github/workflows/release-android.yml`): `Govorun-android-arm64.apk` и `Govorun-android-universal.apk` + публикация в GitHub Releases.
 - **Следующий шаг:**
   1. Сделать версию **Govorun для Windows** (подпапка `windows/`, нативный Rust + трей + глобальная клавиша + `tinyasr` + GitHub Actions workflow для автоматической сборки `.exe` в GitHub Releases).
-  2. Сделать версию **Govorun для Android** (подпапка `android/`, Kotlin + Jetpack Compose + голосовая клавиатура IME + `libtinyasr.so` через JNI + GitHub Actions workflow для сборки `.apk` в GitHub Releases).
+  2. При желании настроить постоянный ключ подписи Android (`ANDROID_KEYSTORE_*` в GitHub Secrets), чтобы будущие обновления `.apk` устанавливались поверх предыдущих без переустановки.

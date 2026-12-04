@@ -1,5 +1,13 @@
 # История изменений
 
+## 2026-12-05 (Android v1.1.0)
+- Реализовано нативное Android-приложение **Govorun** (`android/`, `ru.sinitsada.govorun`, Kotlin + Jetpack Compose + Material 3):
+  - Rust JNI-мост `android/tinyasr-jni/` (`libtinyasr.so` для `arm64-v8a` и `armeabi-v7a` с привязкой к большим ядрам CPU по `cpu_capacity`);
+  - системная голосовая клавиатура `GovorunImeService` (`InputMethodService`) с 5 анимациями записи, сменой языка, пробелом, удалением с автоповтором, умным Enter и возвратом к обычной клавиатуре;
+  - приложение настроек с 4 вкладками (**Старт и тест**, **Настройки + словарь замен**, **Модели**, **История**);
+  - менеджер моделей с защитой (HTTPS allowlist GitHub с проверкой редиректов, валидация имён, защита от Path Traversal, Git blob SHA-1, лимиты 150/220 МБ против gzip-бомб) и встроенной базовой моделью `en-ru-uk` + `silero_vad.onnx`;
+  - автоматическая сборка `.apk` в GitHub Actions (`.github/workflows/release-android.yml`) и публикация `Govorun-android-arm64.apk` в GitHub Releases.
+
 ## 2026-12-05 (Hardening & UX)
 - Закрыты все 6 замечаний аудита безопасности:
   - белый список HTTPS-хостов GitHub (включая проверку после редиректов) в `ModelManager`;
