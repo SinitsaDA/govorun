@@ -131,7 +131,7 @@ fun HomeScreen(
             }
         }
 
-        // RECOMMENDED MODE: Floating mic button + live glass bar above standard keyboard!
+        // PRIMARY HERO CARD: Full standalone keyboard (letters + numbers + symbols + emoji + built-in live voice bar!)
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             shape = RoundedCornerShape(20.dp),
@@ -143,29 +143,33 @@ fun HomeScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = Icons.Rounded.Keyboard,
                         contentDescription = null,
                         tint = GovorunCyan,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Кнопка поверх клавиатуры",
+                        text = "Клавиатура Говорун",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.weight(1f))
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = if (isFloatingEnabled) {
+                        color = if (hasMicPermission && isImeEnabled && isImeSelected) {
                             GovorunEmerald.copy(alpha = 0.16f)
                         } else {
                             MaterialTheme.colorScheme.primaryContainer
                         }
                     ) {
                         Text(
-                            text = if (isFloatingEnabled) "Включена" else "Удобнее всего",
-                            color = if (isFloatingEnabled) GovorunEmerald else MaterialTheme.colorScheme.onPrimaryContainer,
+                            text = if (hasMicPermission && isImeEnabled && isImeSelected) "Готова" else "3 простых шага",
+                            color = if (hasMicPermission && isImeEnabled && isImeSelected) {
+                                GovorunEmerald
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -174,7 +178,7 @@ fun HomeScreen(
                 }
 
                 Text(
-                    text = "Вы остаётесь на своей обычной клавиатуре (Samsung, Gboard и др.). Над ней появляется синяя кнопка микрофона и живая строка с расшифровкой — нажмите на текст, и он сразу вставится в чат.",
+                    text = "Полноценная русская и английская клавиатура с цифрами, символами, эмодзи и встроенной кнопкой «Голос» с живой расшифровкой — без сложных разрешений и переключений.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -188,43 +192,24 @@ fun HomeScreen(
                 )
 
                 SetupStepRow(
-                    done = isFloatingEnabled,
-                    title = "2. Включить кнопку Говорун",
-                    subtitle = "Спец. возможности → Установленные приложения → «Говорун — кнопка поверх клавиатуры» → Вкл.",
-                    actionLabel = if (isFloatingEnabled) "Активна" else "Включить",
-                    onAction = onOpenAccessibilitySettings
+                    done = isImeEnabled,
+                    title = "2. Включить «Клавиатура Говорун»",
+                    subtitle = "Откроются клавиатуры Android — поставьте переключатель напротив «Клавиатура Говорун».",
+                    actionLabel = if (isImeEnabled) "Включена" else "Включить",
+                    onAction = onOpenImeSettings
                 )
 
-                if (!isFloatingEnabled) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Если Android пишет «Ограниченная настройка» (для APK вне Google Play):",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Нажмите кнопку ниже → в правом верхнем углу нажмите ⋮ → «Разрешить ограниченные настройки», затем вернитесь и включите шаг 2.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            OutlinedButton(onClick = onOpenAppInfo) {
-                                Text("Открыть «О приложении» (разрешить настройки)")
-                            }
-                        }
-                    }
-                }
+                SetupStepRow(
+                    done = isImeSelected,
+                    title = "3. Выбрать основной клавиатурой",
+                    subtitle = "Выберите «Клавиатура Говорун» в списке — и можно сразу печатать и диктовать в любом чате.",
+                    actionLabel = if (isImeSelected) "Выбрана" else "Выбрать",
+                    onAction = onShowImePicker
+                )
             }
         }
 
-        // Built-in test field (works directly with the floating button right above standard keyboard!)
+        // Built-in test field
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             shape = RoundedCornerShape(20.dp),
@@ -235,12 +220,12 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Поле для проверки",
+                    text = "Проверить клавиатуру и голос",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Нажмите на поле ниже: откроется ваша обычная клавиатура, а над ней появится синяя кнопка микрофона «Говорун». Или проверьте микрофон кнопкой «Диктовать».",
+                    text = "Нажмите на поле ниже, чтобы открыть Клавиатуру Говорун: попробуйте набирать буквы, цифры и нажать синюю кнопку «Голос» в правом верхнем углу клавиатуры.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -248,7 +233,7 @@ fun HomeScreen(
                 OutlinedTextField(
                     value = testText,
                     onValueChange = onTestTextChange,
-                    placeholder = { Text("Нажмите сюда и продиктуйте фразу…") },
+                    placeholder = { Text("Нажмите сюда — откроется клавиатура…") },
                     minLines = 3,
                     maxLines = 6,
                     shape = RoundedCornerShape(14.dp),
@@ -262,7 +247,7 @@ fun HomeScreen(
                     isProcessing = isProcessingTest,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(40.dp)
                 )
 
                 Row(
@@ -314,7 +299,7 @@ fun HomeScreen(
             }
         }
 
-        // Secondary mode: standalone Voice Keyboard (IME)
+        // OPTIONAL SECONDARY MODE: Floating button above Samsung Keyboard / Gboard
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             shape = RoundedCornerShape(20.dp),
@@ -324,24 +309,38 @@ fun HomeScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Дополнительно: кнопка поверх другой клавиатуры",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 Text(
-                    text = "Альтернатива: отдельная клавиатура «Говорун»",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Не требует «Специальных возможностей». Переключается значком клавиатуры в нижнем углу экрана.",
+                    text = "Если хотите остаться на Клавиатуре Samsung или Gboard, можно включить плавающую кнопку Говорун через «Специальные возможности».",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 HorizontalDivider()
                 SetupStepRow(
-                    done = isImeEnabled,
-                    title = "Клавиатура «Говорун (голос)»",
-                    subtitle = if (isImeSelected) "Сейчас выбрана активной." else "Включается в списке клавиатур Android.",
-                    actionLabel = if (isImeEnabled) "Включена" else "Включить",
-                    onAction = onOpenImeSettings
+                    done = isFloatingEnabled,
+                    title = "Плавающая кнопка Говорун",
+                    subtitle = "Установленные приложения → «Говорун — кнопка поверх клавиатуры»",
+                    actionLabel = if (isFloatingEnabled) "Включена" else "Настроить",
+                    onAction = onOpenAccessibilitySettings
                 )
+                if (!isFloatingEnabled) {
+                    OutlinedButton(onClick = onOpenAppInfo) {
+                        Text("Если заблокировано: открыть «О приложении» (⋮)")
+                    }
+                }
             }
         }
     }

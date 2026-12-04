@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Говорун</string>
-    <string name="ime_name">Говорун (голос)</string>
+    <string name="ime_name">Клавиатура Говорун</string>
     <string name="subtype_ru">Русский (Говорун)</string>
     <string name="subtype_en">English (Govorun)</string>
     <string name="subtype_uk">Українська (Говорун)</string>

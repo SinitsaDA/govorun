@@ -53,6 +53,7 @@ data class AppSettings(
     val hapticFeedback: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val beamWidth: Int = 4,
+    val showNumberRow: Boolean = true,
     val floatingOnlyWithKeyboard: Boolean = true,
     val tapTextToInsert: Boolean = true,
     val imeAutoStart: Boolean = false,

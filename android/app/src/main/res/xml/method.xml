@@ -6,18 +6,18 @@
     <subtype
         android:icon="@mipmap/ic_launcher"
         android:imeSubtypeLocale="ru_RU"
-        android:imeSubtypeMode="voice"
+        android:imeSubtypeMode="keyboard"
         android:label="@string/subtype_ru" />
 
     <subtype
         android:icon="@mipmap/ic_launcher"
         android:imeSubtypeLocale="en_US"
-        android:imeSubtypeMode="voice"
+        android:imeSubtypeMode="keyboard"
         android:label="@string/subtype_en" />
 
     <subtype
         android:icon="@mipmap/ic_launcher"
         android:imeSubtypeLocale="uk_UA"
-        android:imeSubtypeMode="voice"
+        android:imeSubtypeMode="keyboard"
         android:label="@string/subtype_uk" />
 </input-method>

@@ -127,13 +127,13 @@ fun SettingsScreen(
             )
         }
 
-        // Floating button above standard keyboard
-        SettingsCard(title = "Кнопка поверх клавиатуры") {
+        // Keyboard & live glass bar settings
+        SettingsCard(title = "Клавиатура и живая расшифровка") {
             ToggleRow(
-                title = "Показывать только с клавиатурой",
-                subtitle = "Кнопка появляется при открытии клавиатуры и прячется, когда вы читаете",
-                checked = settings.floatingOnlyWithKeyboard,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(floatingOnlyWithKeyboard = v) } }
+                title = "Верхний ряд цифр (1–0) на клавиатуре",
+                subtitle = "Цифры всегда под рукой над буквами",
+                checked = settings.showNumberRow,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(showNumberRow = v) } }
             )
 
             ToggleRow(
@@ -141,6 +141,13 @@ fun SettingsScreen(
                 subtitle = "После кнопки «Стоп» текст остаётся в стеклянной строке: нажмите на текст, чтобы вставить, или «Отмена»",
                 checked = settings.tapTextToInsert,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(tapTextToInsert = v) } }
+            )
+
+            ToggleRow(
+                title = "Плавающая кнопка: только с клавиатурой",
+                subtitle = "Если включена кнопка поверх другой клавиатуры — прятать её, когда вы читаете",
+                checked = settings.floatingOnlyWithKeyboard,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(floatingOnlyWithKeyboard = v) } }
             )
         }
 
