@@ -2,14 +2,25 @@
 import AppKit
 
 guard CommandLine.arguments.count >= 2 else {
-    fputs("Usage: make-icon.swift <output_iconset_dir>\n", stderr)
+    fputs("Usage: make-icon.swift <output_iconset_dir> [source_png]\n", stderr)
     exit(1)
 }
 
 let outDir = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
-func renderIcon(px: Int) -> Data? {
+let scriptDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+let defaultSource = scriptDir.deletingLastPathComponent().appendingPathComponent("Resources/AppIcon.png")
+let sourceURL = CommandLine.arguments.count >= 3
+    ? URL(fileURLWithPath: CommandLine.arguments[2])
+    : defaultSource
+
+guard let srcImage = NSImage(contentsOf: sourceURL) else {
+    fputs("Error: icon source not found at \(sourceURL.path)\n", stderr)
+    exit(1)
+}
+
+func renderResized(px: Int) -> Data? {
     let size = CGSize(width: px, height: px)
     let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
@@ -26,43 +37,12 @@ func renderIcon(px: Int) -> Data? {
     rep.size = size
 
     NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-
-    let rect = CGRect(origin: .zero, size: size)
-    let inset = rect.width * 0.08
-    let cardRect = rect.insetBy(dx: inset, dy: inset)
-    let radius = cardRect.width * 0.225
-    let path = NSBezierPath(roundedRect: cardRect, xRadius: radius, yRadius: radius)
-
-    let gradient = NSGradient(colors: [
-        NSColor(calibratedRed: 0.16, green: 0.45, blue: 0.98, alpha: 1.0),
-        NSColor(calibratedRed: 0.27, green: 0.24, blue: 0.85, alpha: 1.0)
-    ])!
-    gradient.draw(in: path, angle: -55)
-
-    // Subtle border highlight
-    NSColor.white.withAlphaComponent(0.22).setStroke()
-    path.lineWidth = max(1, CGFloat(px) * 0.012)
-    path.stroke()
-
-    // Soundwave bars in the center
-    let barHeights: [CGFloat] = [0.22, 0.42, 0.62, 0.48, 0.30]
-    let barCount = barHeights.count
-    let barWidth = cardRect.width * 0.085
-    let spacing = cardRect.width * 0.065
-    let totalW = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * spacing
-    let startX = cardRect.midX - totalW / 2
-
-    NSColor.white.withAlphaComponent(0.96).setFill()
-    for (i, hRatio) in barHeights.enumerated() {
-        let h = cardRect.height * hRatio
-        let x = startX + CGFloat(i) * (barWidth + spacing)
-        let y = cardRect.midY - h / 2
-        let barRect = CGRect(x: x, y: y, width: barWidth, height: h)
-        NSBezierPath(roundedRect: barRect, xRadius: barWidth / 2, yRadius: barWidth / 2).fill()
-    }
-
+    let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+    ctx.imageInterpolation = .high
+    NSGraphicsContext.current = ctx
+    srcImage.draw(in: CGRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1.0)
     NSGraphicsContext.restoreGraphicsState()
+
     return rep.representation(using: .png, properties: [:])
 }
 
@@ -80,7 +60,7 @@ let specs: [(String, Int)] = [
 ]
 
 for (name, px) in specs {
-    if let data = renderIcon(px: px) {
+    if let data = renderResized(px: px) {
         try data.write(to: outDir.appendingPathComponent(name))
     }
 }

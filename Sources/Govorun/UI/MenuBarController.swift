@@ -52,14 +52,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             symbolName = "exclamationmark.triangle"
             tint = .systemOrange
         case .idle:
-            symbolName = "waveform"
+            symbolName = "bird.fill"
             tint = nil
         case .recording:
             // Do not duplicate recording indicator in menu bar when notch/floating HUD is visible
-            symbolName = hudHidden ? "record.circle.fill" : "waveform"
+            symbolName = hudHidden ? "record.circle.fill" : "bird.fill"
             tint = hudHidden ? .systemRed : nil
         case .transcribing:
-            symbolName = hudHidden ? "sparkles" : "waveform"
+            symbolName = hudHidden ? "sparkles" : "bird.fill"
             tint = hudHidden ? .systemBlue : nil
         }
 

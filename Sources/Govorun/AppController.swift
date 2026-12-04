@@ -223,11 +223,7 @@ final class AppController: ObservableObject {
                 if elapsed >= 2.6 {
                     timer.invalidate()
                     self.previewTimer = nil
-                    self.hud.showTranscribing()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
-                        guard let self, self.phase == .idle else { return }
-                        self.hud.showResult(pasted: true, preview: "Говорун готов к работе!")
-                    }
+                    self.hud.hideImmediately()
                     return
                 }
                 let simulated = Float(0.28 + 0.58 * abs(sin(elapsed * 4.4)) * (0.65 + 0.35 * sin(elapsed * 9.1)))
@@ -314,9 +310,7 @@ final class AppController: ObservableObject {
         if settingsStore.settings.playSounds {
             soundPlayer.playCancel()
         }
-        if settingsStore.settings.hudPosition != .off {
-            hud.showCancelled()
-        }
+        hud.hideImmediately()
     }
 
     func finishRecording() {
@@ -379,7 +373,7 @@ final class AppController: ObservableObject {
 
                 let hasAx = PermissionsManager.hasAccessibilityAccess
                 hasAccessibilityPermission = hasAx
-                let pasted = TextInserter.insert(
+                _ = TextInserter.insert(
                     text,
                     copyOnly: copyOnly,
                     restoreClipboard: restoreClipboard,
@@ -387,9 +381,7 @@ final class AppController: ObservableObject {
                 )
 
                 statusMessage = "Готово за \(res.elapsedMs) мс (\(res.detectedLanguage))"
-                if settingsStore.settings.hudPosition != .off {
-                    hud.showResult(pasted: pasted, preview: record.text)
-                }
+                hud.hideImmediately()
             } catch {
                 phase = .idle
                 statusMessage = "Ошибка: \(error.localizedDescription)"
