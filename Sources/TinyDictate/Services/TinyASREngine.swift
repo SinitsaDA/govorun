@@ -15,7 +15,7 @@ enum TinyASRError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .modelsNotFound(let searched):
-            return "Не найдены файлы моделей en-ru-uk.tzf и silero_vad.onnx. Проверено:\n\(searched.joined(separator: "\n"))"
+            return "Не найдены файлы моделей (.tzf и silero_vad.onnx). Проверено:\n\(searched.joined(separator: "\n"))"
         case .loadFailed(let reason):
             return "Ошибка загрузки модели tinyasr: \(reason)"
         case .engineNotLoaded:
@@ -36,6 +36,11 @@ final class TinyASREngine: @unchecked Sendable {
     private var models: OpaquePointer?
     private(set) var availableLanguages: [String] = []
     private(set) var performanceCores: UInt32 = 1
+    private(set) var loadedModelID: String = "en-ru-uk"
+
+    static var libraryVersion: UInt32 {
+        tinyasr_version()
+    }
 
     deinit {
         if let m = models {
@@ -44,7 +49,7 @@ final class TinyASREngine: @unchecked Sendable {
         }
     }
 
-    func loadModels() async throws {
+    func loadModels(modelID: String = "en-ru-uk", asrURL: URL? = nil, vadURL: URL? = nil) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async { [weak self] in
                 guard let self else {
@@ -52,7 +57,13 @@ final class TinyASREngine: @unchecked Sendable {
                     return
                 }
                 do {
-                    try self.loadModelsSync()
+                    let resolved: (URL, URL)
+                    if let asrURL, let vadURL {
+                        resolved = (asrURL, vadURL)
+                    } else {
+                        resolved = try self.resolveDefaultModelURLs(modelID: modelID)
+                    }
+                    try self.loadModelsSync(modelID: modelID, asrURL: resolved.0, vadURL: resolved.1)
                     continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
@@ -61,8 +72,21 @@ final class TinyASREngine: @unchecked Sendable {
         }
     }
 
-    private func loadModelsSync() throws {
-        let (asrURL, vadURL) = try resolveModelURLs()
+    func validatePair(asrURL: URL, vadURL: URL) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                do {
+                    let ptr = try Self.loadRaw(asrURL: asrURL, vadURL: vadURL)
+                    tinyasr_free(ptr)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private static func loadRaw(asrURL: URL, vadURL: URL) throws -> OpaquePointer {
         let asrData = try Data(contentsOf: asrURL, options: .mappedIfSafe)
         let vadData = try Data(contentsOf: vadURL, options: .mappedIfSafe)
 
@@ -81,11 +105,17 @@ final class TinyASREngine: @unchecked Sendable {
             let reason = String(cString: errBuf)
             throw TinyASRError.loadFailed(reason.isEmpty ? "неизвестная ошибка" : reason)
         }
+        return loaded
+    }
+
+    private func loadModelsSync(modelID: String, asrURL: URL, vadURL: URL) throws {
+        let loaded = try Self.loadRaw(asrURL: asrURL, vadURL: vadURL)
 
         if let old = self.models {
             tinyasr_free(old)
         }
         self.models = loaded
+        self.loadedModelID = modelID
         self.performanceCores = tinyasr_enable_gcd(loaded)
 
         let count = tinyasr_lang_count(loaded)
@@ -98,33 +128,40 @@ final class TinyASREngine: @unchecked Sendable {
         self.availableLanguages = langs
     }
 
-    private func resolveModelURLs() throws -> (URL, URL) {
+    private func resolveDefaultModelURLs(modelID: String) throws -> (URL, URL) {
         let fm = FileManager.default
         var candidates: [URL] = []
 
+        // Prefer downloaded/updated models in Application Support first!
+        if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            candidates.append(appSupport.appendingPathComponent("TinyDictate/Models", isDirectory: true))
+        }
         if let resURL = Bundle.main.resourceURL {
             candidates.append(resURL.appendingPathComponent("Models", isDirectory: true))
             candidates.append(resURL)
         }
-
         let execDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
         candidates.append(execDir.appendingPathComponent("Models", isDirectory: true))
-
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
         candidates.append(cwd.appendingPathComponent("vendor/models", isDirectory: true))
-
-        if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            candidates.append(appSupport.appendingPathComponent("TinyDictate/Models", isDirectory: true))
-        }
-
         let homeDev = fm.homeDirectoryForCurrentUser.appendingPathComponent("Developer/tiny-dictate/vendor/models", isDirectory: true)
         candidates.append(homeDev)
 
+        let asrName = "\(modelID).tzf"
+        var foundASR: URL?
+        var foundVAD: URL?
+
         for dir in candidates {
-            let asr = dir.appendingPathComponent("en-ru-uk.tzf")
-            let vad = dir.appendingPathComponent("silero_vad.onnx")
-            if fm.fileExists(atPath: asr.path) && fm.fileExists(atPath: vad.path) {
-                return (asr, vad)
+            if foundASR == nil {
+                let asr = dir.appendingPathComponent(asrName)
+                if fm.fileExists(atPath: asr.path) { foundASR = asr }
+            }
+            if foundVAD == nil {
+                let vad = dir.appendingPathComponent("silero_vad.onnx")
+                if fm.fileExists(atPath: vad.path) { foundVAD = vad }
+            }
+            if let foundASR, let foundVAD {
+                return (foundASR, foundVAD)
             }
         }
 

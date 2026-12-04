@@ -51,31 +51,39 @@ final class TinyDictateMain: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller = AppController()
         settingsUIState = SettingsUIState()
-        menuBar = MenuBarController(controller: controller) { [weak self] in
-            self?.showSettingsWindow()
+        menuBar = MenuBarController(controller: controller) { [weak self] tab in
+            self?.showSettingsWindow(tab: tab)
         }
 
-        // Show Settings on launch if permissions are missing or launched manually with --settings
         let forceSettings = CommandLine.arguments.contains("--settings")
         if forceSettings || !PermissionsManager.hasMicrophoneAccess || !PermissionsManager.hasAccessibilityAccess {
-            showSettingsWindow()
+            showSettingsWindow(tab: nil)
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showSettingsWindow()
+        showSettingsWindow(tab: nil)
         return true
     }
 
     @MainActor
-    func showSettingsWindow() {
+    func showSettingsWindow(tab: Int?) {
+        if let tab {
+            settingsUIState.selectedTab = tab
+        }
+
         if let window = settingsWindow {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
 
-        let rootView = SettingsView(controller: controller, store: controller.settingsStore, uiState: settingsUIState)
+        let rootView = SettingsView(
+            controller: controller,
+            store: controller.settingsStore,
+            modelManager: controller.modelManager,
+            uiState: settingsUIState
+        )
         let hosting = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hosting)
         window.title = "TinyDictate — Настройки"

@@ -5,12 +5,12 @@ import Foundation
 @MainActor
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let controller: AppController
-    private let onOpenSettings: () -> Void
+    private let onOpenSettings: (Int?) -> Void
     private let statusItem: NSStatusItem
     private let menu = NSMenu()
     private var cancellables: Set<AnyCancellable> = []
 
-    init(controller: AppController, onOpenSettings: @escaping () -> Void) {
+    init(controller: AppController, onOpenSettings: @escaping (Int?) -> Void) {
         self.controller = controller
         self.onOpenSettings = onOpenSettings
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -80,6 +80,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         hintItem.isEnabled = false
         menu.addItem(hintItem)
 
+        if controller.modelManager.hasAnyUpdate {
+            menu.addItem(.separator())
+            let upd = NSMenuItem(title: "Доступны обновления моделей tinyasr…", action: #selector(openModelsTab), keyEquivalent: "")
+            upd.target = self
+            menu.addItem(upd)
+        }
+
         menu.addItem(.separator())
 
         let toggleTitle = controller.phase == .recording ? "Остановить запись" : "Начать диктовку"
@@ -89,13 +96,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(toggleItem)
 
         // Language submenu
-        let langParent = NSMenuItem(title: "Язык: \(cfg.language.shortTitle)", action: nil, keyEquivalent: "")
+        let currentChoice = controller.availableLanguageChoices.first { $0.code == cfg.languageCode }
+        let langLabel = currentChoice?.shortTitle ?? (cfg.languageCode.isEmpty ? "Авто" : cfg.languageCode.uppercased())
+        let langParent = NSMenuItem(title: "Язык: \(langLabel)", action: nil, keyEquivalent: "")
         let langMenu = NSMenu()
-        for option in LanguageOption.allCases {
+        for option in controller.availableLanguageChoices {
             let item = NSMenuItem(title: option.title, action: #selector(selectLanguage(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = option.rawValue
-            item.state = (option == cfg.language) ? .on : .off
+            item.representedObject = option.code
+            item.state = (option.code == cfg.languageCode) ? .on : .off
             langMenu.addItem(item)
         }
         langParent.submenu = langMenu
@@ -121,6 +130,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        let modelsItem = NSMenuItem(title: "Модели и обновления…", action: #selector(openModelsTab), keyEquivalent: "")
+        modelsItem.target = self
+        menu.addItem(modelsItem)
+
         let settingsItem = NSMenuItem(title: "Настройки…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
@@ -135,9 +148,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func selectLanguage(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let option = LanguageOption(rawValue: raw) else { return }
-        controller.settingsStore.settings.language = option
+        guard let code = sender.representedObject as? String else { return }
+        controller.settingsStore.settings.languageCode = code
     }
 
     @objc private func copyHistoryItem(_ sender: NSMenuItem) {
@@ -145,8 +157,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         TextInserter.copyToClipboard(text)
     }
 
+    @objc private func openModelsTab() {
+        onOpenSettings(2)
+    }
+
     @objc private func openSettings() {
-        onOpenSettings()
+        onOpenSettings(nil)
     }
 
     @objc private func quitApp() {

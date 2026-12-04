@@ -34,7 +34,7 @@ struct HotkeyRecorderButton: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: isRecording ? "record.circle" : "keyboard")
-                    .foregroundStyle(isRecording ? .red : .accentColor)
+                    .foregroundStyle(isRecording ? Color.red : Color.accentColor)
                 Text(isRecording ? "Нажмите клавишу или сочетание… (Esc — отмена)" : spec.displayName)
                     .font(.system(size: 13, weight: .medium))
             }
@@ -85,7 +85,6 @@ struct HotkeyRecorderButton: View {
                     recorderState.pendingModifierKeyCode = code
                     recorderState.pendingModifierFlag = flag
                 } else if recorderState.pendingModifierKeyCode == code, let savedFlag = recorderState.pendingModifierFlag {
-                    // User pressed and released a single modifier key without combining it
                     spec = HotkeySpec(kind: .modifierOnly, keyCode: code, modifiersRaw: savedFlag.rawValue)
                     stopCapture()
                 }
@@ -121,6 +120,7 @@ struct HotkeyRecorderButton: View {
 struct SettingsView: View {
     @ObservedObject var controller: AppController
     @ObservedObject var store: SettingsStore
+    @ObservedObject var modelManager: ModelManager
     @ObservedObject var uiState: SettingsUIState
 
     var body: some View {
@@ -136,17 +136,26 @@ struct SettingsView: View {
                     .tabItem { Label("Звук и вставка", systemImage: "waveform") }
                     .tag(1)
 
+                modelsTab
+                    .tabItem {
+                        Label(
+                            modelManager.hasAnyUpdate ? "Модели ●" : "Модели",
+                            systemImage: "arrow.down.circle"
+                        )
+                    }
+                    .tag(2)
+
                 dictionaryTab
                     .tabItem { Label("Словарь", systemImage: "text.book.closed") }
-                    .tag(2)
+                    .tag(3)
 
                 historyTab
                     .tabItem { Label("История", systemImage: "clock.arrow.circlepath") }
-                    .tag(3)
+                    .tag(4)
             }
             .padding(16)
         }
-        .frame(width: 620, height: 560)
+        .frame(width: 650, height: 590)
         .onAppear {
             controller.refreshPermissions()
             controller.refreshDevices()
@@ -273,9 +282,9 @@ struct SettingsView: View {
                         HStack {
                             Text("Язык речи:")
                                 .frame(width: 140, alignment: .leading)
-                            Picker("", selection: $store.settings.language) {
-                                ForEach(LanguageOption.allCases) { lang in
-                                    Text(lang.title).tag(lang)
+                            Picker("", selection: $store.settings.languageCode) {
+                                ForEach(controller.availableLanguageChoices) { choice in
+                                    Text(choice.title).tag(choice.code)
                                 }
                             }
                             .labelsHidden()
@@ -325,7 +334,7 @@ struct SettingsView: View {
             VStack(spacing: 10) {
                 HStack {
                     Image(systemName: controller.hasMicPermission ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                        .foregroundStyle(controller.hasMicPermission ? .green : .orange)
+                        .foregroundStyle(controller.hasMicPermission ? Color.green : Color.orange)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Микрофон")
                             .font(.system(size: 13, weight: .medium))
@@ -352,7 +361,7 @@ struct SettingsView: View {
 
                 HStack {
                     Image(systemName: controller.hasAccessibilityPermission ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                        .foregroundStyle(controller.hasAccessibilityPermission ? .green : .orange)
+                        .foregroundStyle(controller.hasAccessibilityPermission ? Color.green : Color.orange)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Универсальный доступ (Accessibility)")
                             .font(.system(size: 13, weight: .medium))
@@ -441,7 +450,7 @@ struct SettingsView: View {
                             .frame(maxWidth: 260)
                             Spacer()
                         }
-                        Text("Модель en-ru-uk (Zipformer2 + Silero VAD) работает на 100% локально и автоматически расставляет знаки препинания и заглавные буквы.")
+                        Text("Модель Zipformer2 + Silero VAD работает на 100% локально и автоматически расставляет знаки препинания и заглавные буквы.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -452,7 +461,238 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Tab 3: Dictionary
+    // MARK: - Tab 3: Models & Updates
+
+    private var modelsTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            GroupBox("Обновления из официального репозитория dkaraush/tinyasr") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Toggle("Проверять обновления моделей раз в день", isOn: $store.settings.autoCheckUpdates)
+                        Spacer()
+                        Button {
+                            Task { await modelManager.checkForUpdates() }
+                        } label: {
+                            if modelManager.isChecking {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Проверка…")
+                                }
+                            } else {
+                                Label("Проверить обновления", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                        }
+                        .disabled(modelManager.isChecking || modelManager.downloadingModelID != nil)
+                    }
+
+                    HStack(spacing: 12) {
+                        let builtShort = String((modelManager.buildInfo?.tinyasrCommit ?? "dev").prefix(7))
+                        Text("Движок tinyasr ABI v\(TinyASREngine.libraryVersion) · сборка \(builtShort)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if let eng = modelManager.engineStatus {
+                            if eng.hasEngineUpdate {
+                                Label("Есть новый коммит движка (\(String(eng.latestCommit.prefix(7))))", systemImage: "arrow.up.circle.fill")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.orange)
+                                Button("Копировать команду обновления") {
+                                    TextInserter.copyToClipboard("cd ~/Developer/tiny-dictate && bash scripts/update-and-rebuild.sh")
+                                }
+                                .controlSize(.mini)
+                            } else {
+                                Label("Движок актуален", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                        Spacer()
+                    }
+
+                    if let vad = modelManager.remoteVAD, modelManager.hasVADUpdate {
+                        HStack {
+                            Label("Доступно обновление детектора голоса Silero VAD (\(vad.humanSize))", systemImage: "sparkles")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.blue)
+                            Spacer()
+                            Button("Обновить VAD") {
+                                Task { await controller.downloadOrUpdateModel(vad) }
+                            }
+                            .controlSize(.small)
+                            .disabled(modelManager.downloadingModelID != nil)
+                        }
+                    }
+
+                    if let banner = modelManager.infoBanner {
+                        Text(banner)
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                    if let err = modelManager.lastCheckError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .padding(6)
+            }
+
+            if let activeDownload = modelManager.downloadingModelID {
+                HStack(spacing: 10) {
+                    ProgressView(value: modelManager.downloadProgress)
+                        .progressViewStyle(.linear)
+                    Text("Загрузка \(activeDownload)… \(Int(modelManager.downloadProgress * 100))%")
+                        .font(.caption)
+                        .monospacedDigit()
+                }
+            }
+
+            HStack {
+                Text("Языковые модели")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Button("Открыть папку моделей") {
+                    NSWorkspace.shared.open(modelManager.modelsDirectory)
+                }
+                .controlSize(.small)
+            }
+
+            if modelManager.remoteModels.isEmpty {
+                List {
+                    ForEach(Array(modelManager.installedModels.keys).sorted(), id: \.self) { id in
+                        installedOnlyRow(modelID: id)
+                    }
+                }
+                .listStyle(.bordered)
+            } else {
+                List(modelManager.remoteModels) { remote in
+                    remoteModelRow(remote)
+                }
+                .listStyle(.bordered)
+            }
+        }
+        .onAppear {
+            if modelManager.remoteModels.isEmpty && !modelManager.isChecking {
+                Task { await modelManager.checkForUpdates() }
+            }
+        }
+    }
+
+    private func installedOnlyRow(modelID: String) -> some View {
+        let isActive = store.settings.activeModelID == modelID
+        return HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(modelID)
+                        .font(.system(size: 13, weight: .semibold))
+                    if isActive {
+                        Text("Активна")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.green)
+                    }
+                }
+                Text("Нажмите «Проверить обновления», чтобы увидеть все доступные языки")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !isActive {
+                Button("Выбрать") {
+                    Task { await controller.switchModel(to: modelID) }
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func remoteModelRow(_ remote: RemoteTinyASRModel) -> some View {
+        let isActive = store.settings.activeModelID == remote.id
+        let installed = modelManager.installedModels[remote.id]
+        let isInstalled = installed != nil
+        let hasUpdate = modelManager.hasUpdate(for: remote.id)
+        let busy = modelManager.downloadingModelID != nil
+
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(remote.id)
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(remote.humanSize)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if isActive {
+                        Text("Активна")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.green.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.green)
+                    } else if isInstalled {
+                        Text("Установлена")
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.15), in: Capsule())
+                            .foregroundStyle(.secondary)
+                    }
+                    if hasUpdate {
+                        Text("Есть обновление")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.2), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Text(remote.humanDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if isInstalled {
+                if hasUpdate {
+                    Button("Обновить") {
+                        Task { await controller.downloadOrUpdateModel(remote, activateAfter: isActive) }
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy)
+                }
+                if !isActive {
+                    Button("Выбрать") {
+                        Task { await controller.switchModel(to: remote.id) }
+                    }
+                    .controlSize(.small)
+                    .disabled(busy)
+
+                    if installed?.isBundledOnly == false {
+                        Button(role: .destructive) {
+                            modelManager.removeDownloadedModel(modelID: remote.id)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                    }
+                }
+            } else {
+                Button("Скачать") {
+                    Task { await controller.downloadOrUpdateModel(remote, activateAfter: false) }
+                }
+                .controlSize(.small)
+                .disabled(busy)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    // MARK: - Tab 4: Dictionary
 
     private var dictionaryTab: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -507,7 +747,7 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Tab 4: History
+    // MARK: - Tab 5: History
 
     private var historyTab: some View {
         VStack(alignment: .leading, spacing: 10) {

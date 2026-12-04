@@ -22,32 +22,72 @@ enum TriggerMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum LanguageOption: String, Codable, CaseIterable, Identifiable {
-    case ru = "ru"
-    case ruEn = "ru,en"
-    case en = "en"
-    case uk = "uk"
-    case auto = "ru,en,uk"
+struct LanguageChoice: Identifiable, Hashable {
+    let code: String   // e.g. "ru", "ru,en", "" (all model languages)
+    let title: String
+    let shortTitle: String
 
-    var id: String { rawValue }
+    var id: String { code }
 
-    var title: String {
-        switch self {
-        case .ru: return "Русский (быстрее всего)"
-        case .ruEn: return "Русский + English (автоопределение)"
-        case .en: return "English"
-        case .uk: return "Українська"
-        case .auto: return "Все языки модели (ru, en, uk)"
+    static func choices(for availableLangs: [String]) -> [LanguageChoice] {
+        var result: [LanguageChoice] = []
+
+        if availableLangs.count > 1 {
+            result.append(LanguageChoice(
+                code: "",
+                title: "Авто (\(availableLangs.joined(separator: ", ")))",
+                shortTitle: "Авто"
+            ))
         }
+
+        if availableLangs.contains("ru") && availableLangs.contains("en") && availableLangs.count > 2 {
+            result.append(LanguageChoice(
+                code: "ru,en",
+                title: "Русский + English (автоопределение)",
+                shortTitle: "RU + EN"
+            ))
+        }
+
+        for lang in availableLangs {
+            result.append(LanguageChoice(
+                code: lang,
+                title: displayName(for: lang),
+                shortTitle: lang.uppercased()
+            ))
+        }
+
+        if result.isEmpty {
+            result.append(LanguageChoice(code: "ru", title: "Русский", shortTitle: "RU"))
+        }
+        return result
     }
 
-    var shortTitle: String {
-        switch self {
-        case .ru: return "RU"
-        case .ruEn: return "RU + EN"
-        case .en: return "EN"
-        case .uk: return "UK"
-        case .auto: return "Авто"
+    static func displayName(for code: String) -> String {
+        switch code.lowercased() {
+        case "ru": return "Русский (быстрее всего)"
+        case "en": return "English"
+        case "uk": return "Українська"
+        case "es": return "Español"
+        case "it": return "Italiano"
+        case "pt": return "Português"
+        case "fr": return "Français"
+        case "de": return "Deutsch"
+        case "pl": return "Polski"
+        case "cs": return "Čeština"
+        case "sk": return "Slovenčina"
+        case "tr": return "Türkçe"
+        case "az": return "Azərbaycanca"
+        case "zh": return "Китайский (中文)"
+        case "ar": return "Арабский (العربية)"
+        case "fa": return "Персидский (فارسی)"
+        case "uz", "uz_latin", "uz_cyrillic": return "Узбекский (\(code))"
+        case "id": return "Индонезийский"
+        case "ms": return "Малайский"
+        case "hi": return "Хинди"
+        case "mr": return "Маратхи"
+        case "ur": return "Урду"
+        case "km": return "Кхмерский"
+        default: return code.uppercased()
         }
     }
 }
@@ -55,7 +95,9 @@ enum LanguageOption: String, Codable, CaseIterable, Identifiable {
 struct StoredSettings: Codable, Equatable {
     var hotkey: HotkeySpec = .rightOption
     var triggerMode: TriggerMode = .hold
-    var language: LanguageOption = .ru
+    var activeModelID: String = "en-ru-uk"
+    var languageCode: String = "ru" // "" = all languages of the active model
+    var autoCheckUpdates: Bool = true
     var preferredMicUID: String = "" // "" = system default
     var avoidBluetoothMic: Bool = true
     var muteOtherAudio: Bool = false
@@ -63,7 +105,7 @@ struct StoredSettings: Codable, Equatable {
     var restoreClipboard: Bool = true
     var copyOnly: Bool = false
     var showHUD: Bool = true
-    var appendTrailingSpace: Bool = false
+    var appendTrailingSpace: Bool = true
     var beamWidth: Int = 4
     var replacements: [ReplacementRule] = [
         ReplacementRule(from: "гитеа", to: "Gitea"),
@@ -71,6 +113,59 @@ struct StoredSettings: Codable, Equatable {
         ReplacementRule(from: "антигравити", to: "Antigravity"),
         ReplacementRule(from: "гитхаб", to: "GitHub")
     ]
+
+    enum CodingKeys: String, CodingKey {
+        case hotkey, triggerMode, activeModelID, languageCode, language, autoCheckUpdates
+        case preferredMicUID, avoidBluetoothMic, muteOtherAudio, playSounds
+        case restoreClipboard, copyOnly, showHUD, appendTrailingSpace, beamWidth, replacements
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = StoredSettings()
+        hotkey = try c.decodeIfPresent(HotkeySpec.self, forKey: .hotkey) ?? d.hotkey
+        triggerMode = try c.decodeIfPresent(TriggerMode.self, forKey: .triggerMode) ?? d.triggerMode
+        activeModelID = try c.decodeIfPresent(String.self, forKey: .activeModelID) ?? d.activeModelID
+        if let code = try c.decodeIfPresent(String.self, forKey: .languageCode) {
+            languageCode = code
+        } else if let legacyLang = try c.decodeIfPresent(String.self, forKey: .language) {
+            languageCode = legacyLang
+        } else {
+            languageCode = d.languageCode
+        }
+        autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? d.autoCheckUpdates
+        preferredMicUID = try c.decodeIfPresent(String.self, forKey: .preferredMicUID) ?? d.preferredMicUID
+        avoidBluetoothMic = try c.decodeIfPresent(Bool.self, forKey: .avoidBluetoothMic) ?? d.avoidBluetoothMic
+        muteOtherAudio = try c.decodeIfPresent(Bool.self, forKey: .muteOtherAudio) ?? d.muteOtherAudio
+        playSounds = try c.decodeIfPresent(Bool.self, forKey: .playSounds) ?? d.playSounds
+        restoreClipboard = try c.decodeIfPresent(Bool.self, forKey: .restoreClipboard) ?? d.restoreClipboard
+        copyOnly = try c.decodeIfPresent(Bool.self, forKey: .copyOnly) ?? d.copyOnly
+        showHUD = try c.decodeIfPresent(Bool.self, forKey: .showHUD) ?? d.showHUD
+        appendTrailingSpace = try c.decodeIfPresent(Bool.self, forKey: .appendTrailingSpace) ?? d.appendTrailingSpace
+        beamWidth = try c.decodeIfPresent(Int.self, forKey: .beamWidth) ?? d.beamWidth
+        replacements = try c.decodeIfPresent([ReplacementRule].self, forKey: .replacements) ?? d.replacements
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(hotkey, forKey: .hotkey)
+        try c.encode(triggerMode, forKey: .triggerMode)
+        try c.encode(activeModelID, forKey: .activeModelID)
+        try c.encode(languageCode, forKey: .languageCode)
+        try c.encode(autoCheckUpdates, forKey: .autoCheckUpdates)
+        try c.encode(preferredMicUID, forKey: .preferredMicUID)
+        try c.encode(avoidBluetoothMic, forKey: .avoidBluetoothMic)
+        try c.encode(muteOtherAudio, forKey: .muteOtherAudio)
+        try c.encode(playSounds, forKey: .playSounds)
+        try c.encode(restoreClipboard, forKey: .restoreClipboard)
+        try c.encode(copyOnly, forKey: .copyOnly)
+        try c.encode(showHUD, forKey: .showHUD)
+        try c.encode(appendTrailingSpace, forKey: .appendTrailingSpace)
+        try c.encode(beamWidth, forKey: .beamWidth)
+        try c.encode(replacements, forKey: .replacements)
+    }
 }
 
 @MainActor

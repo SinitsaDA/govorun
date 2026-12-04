@@ -13,6 +13,7 @@ enum DictationPhase: Equatable {
 @MainActor
 final class AppController: ObservableObject {
     let settingsStore = SettingsStore()
+    let modelManager = ModelManager()
     let engine = TinyASREngine()
     let recorder = AudioRecorder()
     let hotkeyMonitor = HotkeyMonitor()
@@ -25,6 +26,7 @@ final class AppController: ObservableObject {
     @Published var launchAtLoginEnabled: Bool = LaunchAtLoginManager.isEnabled
     @Published var launchAtLoginError: String?
     @Published var inputDevices: [AudioInputDevice] = []
+    @Published var availableLanguageChoices: [LanguageChoice] = LanguageChoice.choices(for: ["ru", "en", "uk"])
     @Published var isRecordingHotkey: Bool = false {
         didSet {
             hotkeyMonitor.setSuspended(isRecordingHotkey)
@@ -67,9 +69,11 @@ final class AppController: ObservableObject {
 
         Task {
             await loadEngine()
+            if settingsStore.settings.autoCheckUpdates && modelManager.shouldAutoCheck() {
+                await modelManager.checkForUpdates()
+            }
         }
 
-        // Poll accessibility/mic status gently so UI & CGEventTap upgrade automatically once user grants access
         permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.pollPermissions()
@@ -79,15 +83,45 @@ final class AppController: ObservableObject {
 
     func loadEngine() async {
         phase = .loadingModel
-        statusMessage = "Загрузка модели tinyasr…"
+        let modelID = settingsStore.settings.activeModelID
+        statusMessage = "Загрузка модели \(modelID)…"
         do {
-            try await engine.loadModels()
+            let asrURL = modelManager.resolveModelFile(modelID: modelID)
+            let vadURL = modelManager.resolveVADFile()
+            try await engine.loadModels(modelID: modelID, asrURL: asrURL, vadURL: vadURL)
             phase = .idle
+
+            let choices = LanguageChoice.choices(for: engine.availableLanguages)
+            availableLanguageChoices = choices
+            if !choices.contains(where: { $0.code == settingsStore.settings.languageCode }) {
+                settingsStore.settings.languageCode = choices.first?.code ?? ""
+            }
+
             let langs = engine.availableLanguages.joined(separator: ", ")
-            statusMessage = "Готов (\(langs), \(engine.performanceCores) P-ядер)"
+            statusMessage = "Готов (\(modelID): \(langs), \(engine.performanceCores) P-ядер)"
         } catch {
             phase = .modelError(error.localizedDescription)
             statusMessage = "Ошибка модели: \(error.localizedDescription)"
+        }
+    }
+
+    func switchModel(to modelID: String) async {
+        guard phase == .idle || phase != .recording else { return }
+        settingsStore.settings.activeModelID = modelID
+        await loadEngine()
+    }
+
+    func downloadOrUpdateModel(_ remote: RemoteTinyASRModel, activateAfter: Bool = false) async {
+        do {
+            try await modelManager.downloadAndInstall(model: remote, validateWith: engine)
+            if remote.id == "silero_vad" {
+                await loadEngine()
+            } else if activateAfter || settingsStore.settings.activeModelID == remote.id {
+                settingsStore.settings.activeModelID = remote.id
+                await loadEngine()
+            }
+        } catch {
+            modelManager.lastCheckError = error.localizedDescription
         }
     }
 
@@ -248,7 +282,6 @@ final class AppController: ObservableObject {
         let durationSec = Double(samples.count) / 16_000.0
         let cfg = settingsStore.settings
 
-        // Ignore ultra-short accidental taps (< 0.22s)
         if durationSec < 0.22 {
             phase = .idle
             statusMessage = "Готов"
@@ -266,7 +299,7 @@ final class AppController: ObservableObject {
             hud.showTranscribing()
         }
 
-        let langs = cfg.language.rawValue
+        let langs = cfg.languageCode
         let beam = UInt32(max(1, min(8, cfg.beamWidth)))
         let rules = cfg.replacements
         let appendSpace = cfg.appendTrailingSpace

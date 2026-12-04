@@ -4,10 +4,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="TinyDictate"
 BUNDLE_ID="ru.sinitsada.TinyDictate"
-VERSION="1.0.0"
+VERSION="1.1.0"
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/$APP_NAME.app"
-LIB_PATH="$ROOT_DIR/vendor/tinyasr/target/release/libtinyasr.a"
+TINYASR_DIR="$ROOT_DIR/vendor/tinyasr"
+LIB_PATH="$TINYASR_DIR/target/release/libtinyasr.a"
 MODELS_DIR="$ROOT_DIR/vendor/models"
 
 if [ ! -f "$LIB_PATH" ] || [ ! -f "$MODELS_DIR/en-ru-uk.tzf" ] || [ ! -f "$MODELS_DIR/silero_vad.onnx" ]; then
@@ -31,6 +32,31 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/Models"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/$APP_NAME"
 cp "$MODELS_DIR/en-ru-uk.tzf" "$APP_DIR/Contents/Resources/Models/en-ru-uk.tzf"
 cp "$MODELS_DIR/silero_vad.onnx" "$APP_DIR/Contents/Resources/Models/silero_vad.onnx"
+
+# Record tinyasr build metadata so the app can check for engine and model updates
+TINYASR_COMMIT="unknown"
+TINYASR_DATE=""
+if [ -d "$TINYASR_DIR/.git" ]; then
+    TINYASR_COMMIT="$(git -C "$TINYASR_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+    TINYASR_DATE="$(git -C "$TINYASR_DIR" log -1 --format=%cI 2>/dev/null || echo "")"
+fi
+BUNDLED_MODEL_SHA=""
+if [ -f "$MODELS_DIR/en-ru-uk.tzf.gz" ]; then
+    BUNDLED_MODEL_SHA="$(git hash-object "$MODELS_DIR/en-ru-uk.tzf.gz" 2>/dev/null || echo "")"
+fi
+BUNDLED_VAD_SHA=""
+if [ -f "$MODELS_DIR/silero_vad.onnx.gz" ]; then
+    BUNDLED_VAD_SHA="$(git hash-object "$MODELS_DIR/silero_vad.onnx.gz" 2>/dev/null || echo "")"
+fi
+
+cat > "$APP_DIR/Contents/Resources/TinyASRBuildInfo.json" <<JSON
+{
+  "tinyasrCommit": "$TINYASR_COMMIT",
+  "tinyasrDate": "$TINYASR_DATE",
+  "bundledModelSha": "$BUNDLED_MODEL_SHA",
+  "bundledVadSha": "$BUNDLED_VAD_SHA"
+}
+JSON
 
 # Generate AppIcon.icns
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
@@ -61,7 +87,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
