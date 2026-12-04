@@ -3,6 +3,7 @@ package ru.sinitsada.govorun.ime
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.SystemClock
@@ -30,7 +31,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -57,10 +57,12 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,11 +72,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -85,6 +90,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -111,12 +117,11 @@ import ru.sinitsada.govorun.asr.EngineState
 import ru.sinitsada.govorun.audio.AudioRecorder
 import ru.sinitsada.govorun.data.TextProcessor
 import ru.sinitsada.govorun.model.DictationRecord
+import ru.sinitsada.govorun.model.KeyboardThemeMode
 import ru.sinitsada.govorun.model.LanguageChoice
 import ru.sinitsada.govorun.ui.components.VoiceWaveCanvas
 import ru.sinitsada.govorun.ui.theme.GovorunCoral
-import ru.sinitsada.govorun.ui.theme.GovorunCyan
 import ru.sinitsada.govorun.ui.theme.GovorunEmerald
-import ru.sinitsada.govorun.ui.theme.GovorunIndigo
 import ru.sinitsada.govorun.ui.theme.GovorunTheme
 
 private enum class VoicePanelState {
@@ -125,14 +130,6 @@ private enum class VoicePanelState {
     FINALIZING,
     PREVIEW
 }
-
-private val KbBg = Color(0xFF0C1220)
-private val KeyBg = Color(0xFF1E293B)
-private val KeyBgPressed = Color(0xFF334155)
-private val SpecialKeyBg = Color(0xFF151E30)
-private val SpecialKeyBgPressed = Color(0xFF28354E)
-private val TelegramBlue = Color(0xFF2B8DFF)
-private val GlassBarBg = Color(0xFF0E1A30)
 
 class GovorunImeService :
     InputMethodService(),
@@ -151,6 +148,7 @@ class GovorunImeService :
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val recorder = AudioRecorder()
 
+    private val isSystemDark = MutableStateFlow(true)
     private val keyboardLang = MutableStateFlow(KeyboardLang.RU)
     private val keyboardMode = MutableStateFlow(KeyboardMode.LETTERS)
     private val shiftState = MutableStateFlow(ShiftState.SHIFTED)
@@ -175,8 +173,14 @@ class GovorunImeService :
         super.onCreate()
         savedStateRegistryController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        refreshSystemNightMode(resources.configuration)
         refreshMicPermission()
         serviceScope.launch { app.ensureEngineReady() }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshSystemNightMode(newConfig)
     }
 
     override fun onCreateInputView(): View {
@@ -191,8 +195,15 @@ class GovorunImeService :
             setViewTreeSavedStateRegistryOwner(this@GovorunImeService)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                GovorunTheme(darkTheme = true) {
-                    FullGovorunKeyboard()
+                val settings by app.settingsRepository.settings.collectAsState()
+                val sysDark by isSystemDark.collectAsState()
+                val effectiveDark = when (settings.keyboardThemeMode) {
+                    KeyboardThemeMode.SYSTEM -> sysDark
+                    KeyboardThemeMode.LIGHT -> false
+                    KeyboardThemeMode.DARK -> true
+                }
+                GovorunTheme(darkTheme = effectiveDark) {
+                    FullGovorunKeyboard(effectiveDark = effectiveDark)
                 }
             }
         }
@@ -200,6 +211,7 @@ class GovorunImeService :
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        refreshSystemNightMode(resources.configuration)
         refreshMicPermission()
 
         val inputType = info?.inputType ?: 0
@@ -246,6 +258,7 @@ class GovorunImeService :
         super.onWindowShown()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        refreshSystemNightMode(resources.configuration)
         refreshMicPermission()
     }
 
@@ -278,6 +291,20 @@ class GovorunImeService :
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         store.clear()
         super.onDestroy()
+    }
+
+    private fun refreshSystemNightMode(config: Configuration) {
+        val nightFlags = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        isSystemDark.value = (nightFlags == Configuration.UI_MODE_NIGHT_YES)
+    }
+
+    private fun syncNavBarColor(bgColor: Color, isDark: Boolean) {
+        val win = window?.window ?: return
+        runCatching {
+            @Suppress("DEPRECATION")
+            win.navigationBarColor = bgColor.toArgb()
+            WindowInsetsControllerCompat(win, win.decorView).isAppearanceLightNavigationBars = !isDark
+        }
     }
 
     private fun refreshMicPermission() {
@@ -413,7 +440,7 @@ class GovorunImeService :
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    // MARK: - Built-in Voice Dictation (Telegram-style live glass bar inside keyboard)
+    // MARK: - Built-in Voice Dictation
 
     private fun cycleVoiceLanguage() {
         val ready = app.engine.state.value as? EngineState.Ready ?: return
@@ -555,11 +582,20 @@ class GovorunImeService :
         }
     }
 
-    // MARK: - Compose UI
+    // MARK: - Adaptive OEM Compose Keyboard UI
 
     @Composable
-    private fun FullGovorunKeyboard() {
+    private fun FullGovorunKeyboard(effectiveDark: Boolean) {
+        val context = LocalContext.current
         val settings by app.settingsRepository.settings.collectAsState()
+        val palette = remember(settings.keyboardStyle, effectiveDark) {
+            KeyboardThemeResolver.resolve(context, settings.keyboardStyle, effectiveDark)
+        }
+
+        LaunchedEffect(palette.background, palette.isDark) {
+            syncNavBarColor(palette.background, palette.isDark)
+        }
+
         val engineState by app.engine.state.collectAsState()
         val live by app.engine.liveTranscript.collectAsState()
         val lang by keyboardLang.collectAsState()
@@ -581,14 +617,15 @@ class GovorunImeService :
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(KbBg)
+                .background(palette.background)
                 .navigationBarsPadding()
                 .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(palette.rowGapVertical)
         ) {
-            // TOP VOICE & TOOLBAR STRIP (expands into Telegram-style live glass bar when recording/previewing!)
+            // Native-blended top Govorun toolbar (expands into live glass bar on record!)
             if (vState == VoicePanelState.IDLE) {
                 IdleToolbar(
+                    palette = palette,
                     voiceLangShort = voiceLangShort,
                     isEmojiOpen = mode == KeyboardMode.EMOJI,
                     engineReady = engineState is EngineState.Ready,
@@ -603,6 +640,7 @@ class GovorunImeService :
                 )
             } else {
                 LiveVoiceGlassStrip(
+                    palette = palette,
                     voiceState = vState,
                     committed = live.committed,
                     partial = live.partial,
@@ -632,9 +670,15 @@ class GovorunImeService :
                 )
             }
 
-            // KEYBOARD BODY: Emoji grid OR Full Letters/Numbers/Symbols
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = palette.toolbarDivider
+            )
+
+            // KEYBOARD BODY
             if (mode == KeyboardMode.EMOJI) {
                 EmojiPanel(
+                    palette = palette,
                     onEmoji = { emoji -> commitTextFromKey(emoji, isLetter = false) },
                     onBackToLetters = {
                         vibrateTick()
@@ -644,9 +688,9 @@ class GovorunImeService :
                     onStopBackspace = { stopBackspaceRepeat() }
                 )
             } else {
-                // Optional top number row in LETTERS mode
                 if (mode == KeyboardMode.LETTERS && settings.showNumberRow) {
                     KeyRow(
+                        palette = palette,
                         keys = KeyboardLayouts.numberRow,
                         isUpper = false,
                         isLetters = false,
@@ -662,30 +706,30 @@ class GovorunImeService :
                         val rows = if (lang == KeyboardLang.RU) KeyboardLayouts.ruRows else KeyboardLayouts.enRows
                         val isUpper = shift != ShiftState.LOWER
 
-                        // Row 1
                         KeyRow(
+                            palette = palette,
                             keys = rows[0],
                             isUpper = isUpper,
                             isLetters = true,
-                            keyHeight = 46.dp,
-                            fontSizeSp = if (lang == KeyboardLang.RU) 19f else 21f,
+                            keyHeight = 47.dp,
+                            fontSizeSp = if (lang == KeyboardLang.RU) 20f else 22f,
                             onPrimary = { commitTextFromKey(it, isLetter = true) },
                             onSecondary = { commitTextFromKey(it, isLetter = true) }
                         )
 
-                        // Row 2
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = if (lang == KeyboardLang.EN) 14.dp else 0.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(palette.keyGapHorizontal)
                         ) {
                             for (k in rows[1]) {
                                 CharKey(
+                                    palette = palette,
                                     spec = k,
                                     isUpper = isUpper,
-                                    height = 46.dp,
-                                    fontSizeSp = if (lang == KeyboardLang.RU) 19f else 21f,
+                                    height = 47.dp,
+                                    fontSizeSp = if (lang == KeyboardLang.RU) 20f else 22f,
                                     modifier = Modifier.weight(k.weight),
                                     onPrimary = { commitTextFromKey(it, isLetter = true) },
                                     onSecondary = { commitTextFromKey(it, isLetter = true) }
@@ -693,19 +737,22 @@ class GovorunImeService :
                             }
                         }
 
-                        // Row 3: Shift + letters + Backspace
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(palette.keyGapHorizontal)
                         ) {
                             val shiftBg = when (shift) {
-                                ShiftState.CAPS_LOCK -> TelegramBlue
-                                ShiftState.SHIFTED -> Color(0xFF283A5A)
-                                ShiftState.LOWER -> SpecialKeyBg
+                                ShiftState.CAPS_LOCK -> palette.accent
+                                ShiftState.SHIFTED -> palette.shiftActiveBg
+                                ShiftState.LOWER -> palette.specialKeyBg
                             }
+                            val shiftTint = if (shift == ShiftState.CAPS_LOCK) palette.onAccent else palette.specialIconTint
+
                             SpecialKey(
+                                palette = palette,
                                 modifier = Modifier.weight(if (lang == KeyboardLang.RU) 1.35f else 1.5f),
-                                height = 46.dp,
+                                height = 47.dp,
+                                cornerRadius = palette.specialCornerRadius,
                                 bg = shiftBg,
                                 onTap = { onShiftPressed() }
                             ) {
@@ -716,17 +763,18 @@ class GovorunImeService :
                                         Icons.Rounded.KeyboardArrowUp
                                     },
                                     contentDescription = "Регистр",
-                                    tint = if (shift == ShiftState.LOWER) Color(0xFFE2E8F0) else Color.White,
+                                    tint = shiftTint,
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
 
                             for (k in rows[2]) {
                                 CharKey(
+                                    palette = palette,
                                     spec = k,
                                     isUpper = isUpper,
-                                    height = 46.dp,
-                                    fontSizeSp = if (lang == KeyboardLang.RU) 19f else 21f,
+                                    height = 47.dp,
+                                    fontSizeSp = if (lang == KeyboardLang.RU) 20f else 22f,
                                     modifier = Modifier.weight(k.weight),
                                     onPrimary = { commitTextFromKey(it, isLetter = true) },
                                     onSecondary = { commitTextFromKey(it, isLetter = true) }
@@ -734,8 +782,9 @@ class GovorunImeService :
                             }
 
                             BackspaceKey(
+                                palette = palette,
                                 modifier = Modifier.weight(if (lang == KeyboardLang.RU) 1.35f else 1.5f),
-                                height = 46.dp,
+                                height = 47.dp,
                                 onStart = { startBackspaceRepeat() },
                                 onStop = { stopBackspaceRepeat() }
                             )
@@ -750,30 +799,34 @@ class GovorunImeService :
                         }
 
                         KeyRow(
+                            palette = palette,
                             keys = rows[0],
                             isUpper = false,
                             isLetters = false,
-                            keyHeight = 46.dp,
+                            keyHeight = 47.dp,
                             fontSizeSp = 20f,
                             onPrimary = { commitTextFromKey(it) },
                             onSecondary = {}
                         )
                         KeyRow(
+                            palette = palette,
                             keys = rows[1],
                             isUpper = false,
                             isLetters = false,
-                            keyHeight = 46.dp,
+                            keyHeight = 47.dp,
                             fontSizeSp = 20f,
                             onPrimary = { commitTextFromKey(it) },
                             onSecondary = {}
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(palette.keyGapHorizontal)
                         ) {
                             SpecialKey(
+                                palette = palette,
                                 modifier = Modifier.weight(1.45f),
-                                height = 46.dp,
+                                height = 47.dp,
+                                cornerRadius = palette.specialCornerRadius,
                                 onTap = {
                                     vibrateTick()
                                     keyboardMode.value = if (mode == KeyboardMode.SYMBOLS_1) {
@@ -785,17 +838,18 @@ class GovorunImeService :
                             ) {
                                 Text(
                                     text = if (mode == KeyboardMode.SYMBOLS_1) "#+=" else "123",
-                                    color = Color(0xFFE2E8F0),
+                                    color = palette.specialIconTint,
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
 
                             for (k in rows[2]) {
                                 CharKey(
+                                    palette = palette,
                                     spec = k,
                                     isUpper = false,
-                                    height = 46.dp,
+                                    height = 47.dp,
                                     fontSizeSp = 20f,
                                     modifier = Modifier.weight(1f),
                                     onPrimary = { commitTextFromKey(it) },
@@ -804,8 +858,9 @@ class GovorunImeService :
                             }
 
                             BackspaceKey(
+                                palette = palette,
                                 modifier = Modifier.weight(1.45f),
-                                height = 46.dp,
+                                height = 47.dp,
                                 onStart = { startBackspaceRepeat() },
                                 onStop = { stopBackspaceRepeat() }
                             )
@@ -815,14 +870,16 @@ class GovorunImeService :
                     KeyboardMode.EMOJI -> Unit
                 }
 
-                // BOTTOM UTILITY ROW: ?123/АБВ | , | 🌐 RU/EN | Space | . (?) | Enter/Send
+                // BOTTOM UTILITY ROW
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(palette.keyGapHorizontal)
                 ) {
                     SpecialKey(
+                        palette = palette,
                         modifier = Modifier.weight(1.45f),
                         height = 46.dp,
+                        cornerRadius = palette.specialCornerRadius,
                         onTap = {
                             vibrateTick()
                             keyboardMode.value = if (mode == KeyboardMode.LETTERS) {
@@ -833,14 +890,15 @@ class GovorunImeService :
                         }
                     ) {
                         Text(
-                            text = if (mode == KeyboardMode.LETTERS) "?123" else if (lang == KeyboardLang.RU) "АБВ" else "ABC",
-                            color = Color(0xFFE2E8F0),
+                            text = if (mode == KeyboardMode.LETTERS) "!#1" else if (lang == KeyboardLang.RU) "АБВ" else "ABC",
+                            color = palette.specialIconTint,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
 
                     CharKey(
+                        palette = palette,
                         spec = KeySpec(","),
                         isUpper = false,
                         height = 46.dp,
@@ -851,37 +909,42 @@ class GovorunImeService :
                     )
 
                     SpecialKey(
-                        modifier = Modifier.weight(1.15f),
+                        palette = palette,
+                        modifier = Modifier.weight(1.1f),
                         height = 46.dp,
+                        cornerRadius = palette.specialCornerRadius,
                         onTap = { toggleKeyboardLanguage() },
                         onLongPress = { showSystemKeyboardPicker() }
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Language,
                             contentDescription = "Сменить язык (удержание — другая клавиатура)",
-                            tint = GovorunCyan,
+                            tint = palette.specialIconTint,
                             modifier = Modifier.size(21.dp)
                         )
                     }
 
-                    // Wide Spacebar
+                    // Spacebar
                     SpecialKey(
-                        modifier = Modifier.weight(3.8f),
+                        palette = palette,
+                        modifier = Modifier.weight(3.85f),
                         height = 46.dp,
-                        bg = KeyBg,
-                        pressedBg = KeyBgPressed,
+                        cornerRadius = palette.spaceCornerRadius,
+                        bg = palette.keyBg,
+                        pressedBg = palette.keyPressedBg,
                         onTap = { commitTextFromKey(" ") },
                         onLongPress = { showSystemKeyboardPicker() }
                     ) {
                         Text(
                             text = lang.spaceLabel,
-                            color = Color(0xFF94A3B8),
+                            color = palette.secondaryText,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Normal
                         )
                     }
 
                     CharKey(
+                        palette = palette,
                         spec = KeySpec(".", "?"),
                         isUpper = false,
                         height = 46.dp,
@@ -899,16 +962,18 @@ class GovorunImeService :
                         else -> Icons.AutoMirrored.Rounded.KeyboardReturn
                     }
                     SpecialKey(
+                        palette = palette,
                         modifier = Modifier.weight(1.55f),
                         height = 46.dp,
-                        bg = TelegramBlue,
-                        pressedBg = Color(0xFF1D6FD6),
+                        cornerRadius = palette.enterCornerRadius,
+                        bg = palette.accent,
+                        pressedBg = palette.accentPressed,
                         onTap = { performEnterOrAction() }
                     ) {
                         Icon(
                             imageVector = enterIcon,
                             contentDescription = "Ввод",
-                            tint = Color.White,
+                            tint = palette.onAccent,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -920,6 +985,7 @@ class GovorunImeService :
 
 @Composable
 private fun IdleToolbar(
+    palette: KeyboardPalette,
     voiceLangShort: String,
     isEmojiOpen: Boolean,
     engineReady: Boolean,
@@ -932,64 +998,58 @@ private fun IdleToolbar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Voice language badge
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = SpecialKeyBg,
+            shape = RoundedCornerShape(10.dp),
+            color = palette.specialKeyBg,
             modifier = Modifier.clickable { onCycleVoiceLang() }
         ) {
             Text(
                 text = voiceLangShort,
-                color = GovorunCyan,
+                color = palette.keyText,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
             )
         }
 
-        // Emoji button
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = if (isEmojiOpen) Color(0xFF283A5A) else SpecialKeyBg,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(36.dp)
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isEmojiOpen) palette.shiftActiveBg else Color.Transparent)
                 .clickable { onToggleEmoji() }
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (isEmojiOpen) Icons.Rounded.Keyboard else Icons.Rounded.EmojiEmotions,
-                    contentDescription = "Эмодзи",
-                    tint = if (isEmojiOpen) GovorunCyan else Color(0xFFCBD5E1),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            Icon(
+                imageVector = if (isEmojiOpen) Icons.Rounded.Keyboard else Icons.Rounded.EmojiEmotions,
+                contentDescription = "Эмодзи",
+                tint = palette.toolbarIconTint,
+                modifier = Modifier.size(21.dp)
+            )
         }
 
-        // Settings button
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = SpecialKeyBg,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(36.dp)
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .clickable { onOpenSettings() }
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Настройки Говоруна",
-                    tint = Color(0xFF94A3B8),
-                    modifier = Modifier.size(19.dp)
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Settings,
+                contentDescription = "Настройки Говоруна",
+                tint = palette.toolbarIconTint,
+                modifier = Modifier.size(20.dp)
+            )
         }
 
         Text(
-            text = banner ?: if (engineReady) "Говорун готов" else "Загрузка модели…",
-            color = Color(0xFF64748B),
+            text = banner ?: if (engineReady) "" else "Загрузка модели…",
+            color = palette.statusText,
             fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -998,25 +1058,25 @@ private fun IdleToolbar(
                 .padding(horizontal = 4.dp)
         )
 
-        // Hero glowing blue Voice button right in the keyboard toolbar!
+        // Prominent Govorun Voice button seamlessly integrated into the native toolbar
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .background(Brush.horizontalGradient(listOf(TelegramBlue, GovorunIndigo)))
+                .background(palette.micPillBg)
                 .clickable { onStartVoice() }
-                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .padding(horizontal = 13.dp, vertical = 7.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Mic,
-                contentDescription = "Голосовой ввод",
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
+                contentDescription = "Говорун — голосовой ввод",
+                tint = palette.micPillText,
+                modifier = Modifier.size(17.dp)
             )
             Spacer(modifier = Modifier.width(5.dp))
             Text(
-                text = "Голос",
-                color = Color.White,
+                text = "Говорун",
+                color = palette.micPillText,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -1026,6 +1086,7 @@ private fun IdleToolbar(
 
 @Composable
 private fun LiveVoiceGlassStrip(
+    palette: KeyboardPalette,
     voiceState: VoicePanelState,
     committed: String,
     partial: String,
@@ -1067,22 +1128,23 @@ private fun LiveVoiceGlassStrip(
             .padding(horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Frosted-glass live transcription capsule (tap to insert immediately!)
+        // Frosted-glass live transcription bar (adapts cleanly to Light & Dark theme!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(GlassBarBg)
+                .shadow(4.dp, RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.glassBg)
                 .border(
-                    width = 1.5.dp,
+                    width = 1.4.dp,
                     brush = Brush.horizontalGradient(
                         if (isPreview) {
-                            listOf(GovorunEmerald, GovorunCyan, TelegramBlue)
+                            listOf(GovorunEmerald, palette.glassBorderStart)
                         } else {
-                            listOf(GovorunCyan, TelegramBlue, GovorunIndigo)
+                            listOf(palette.glassBorderStart, palette.glassBorderEnd)
                         }
                     ),
-                    shape = RoundedCornerShape(20.dp)
+                    shape = RoundedCornerShape(18.dp)
                 )
                 .clickable(enabled = !isFinalizing) { onTapText() }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1093,7 +1155,7 @@ private fun LiveVoiceGlassStrip(
                 if (liveCombined.isEmpty()) {
                     Text(
                         text = if (isFinalizing) "Дописываю знаки препинания…" else "Слушаю… говорите",
-                        color = Color(0xFF94A3B8),
+                        color = palette.glassHintText,
                         fontSize = 15.sp,
                         maxLines = 1
                     )
@@ -1101,18 +1163,18 @@ private fun LiveVoiceGlassStrip(
                     Text(
                         text = buildAnnotatedString {
                             if (isPreview || !banner.isNullOrBlank()) {
-                                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Medium)) {
+                                withStyle(SpanStyle(color = palette.glassTextCommitted, fontWeight = FontWeight.Medium)) {
                                     append(liveCombined)
                                 }
                             } else {
                                 if (committed.isNotBlank()) {
-                                    withStyle(SpanStyle(color = Color.White)) {
+                                    withStyle(SpanStyle(color = palette.glassTextCommitted)) {
                                         append(committed.trim())
                                     }
                                 }
                                 if (partial.isNotBlank()) {
                                     if (committed.isNotBlank()) append(" ")
-                                    withStyle(SpanStyle(color = Color(0xFFBAE6FD))) {
+                                    withStyle(SpanStyle(color = palette.glassTextPartial)) {
                                         append(partial.trim())
                                     }
                                 }
@@ -1128,7 +1190,7 @@ private fun LiveVoiceGlassStrip(
                 if (isPreview) {
                     Text(
                         text = "Нажмите на текст, чтобы вставить",
-                        color = GovorunCyan,
+                        color = palette.accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -1137,13 +1199,13 @@ private fun LiveVoiceGlassStrip(
 
             Surface(
                 shape = CircleShape,
-                color = if (isPreview) GovorunEmerald else TelegramBlue,
+                color = if (isPreview) GovorunEmerald else palette.accent,
                 modifier = Modifier.size(32.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (isFinalizing) {
                         CircularProgressIndicator(
-                            color = Color.White,
+                            color = palette.onAccent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(16.dp)
                         )
@@ -1159,12 +1221,12 @@ private fun LiveVoiceGlassStrip(
             }
         }
 
-        // Control strip: ● timer + wave | Отмена | RU | Stop/Check button
+        // Control bar: ● timer + wave | Отмена | RU | Stop/Check button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(SpecialKeyBg)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.specialKeyBg)
                 .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1186,7 +1248,7 @@ private fun LiveVoiceGlassStrip(
                     val tenths = ((elapsedSec * 10).toInt()) % 10
                     Text(
                         text = String.format("%d:%02d,%d", mins, secs, tenths),
-                        color = Color.White,
+                        color = palette.keyText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -1212,7 +1274,7 @@ private fun LiveVoiceGlassStrip(
 
             Text(
                 text = "Отмена",
-                color = Color(0xFF60A5FA),
+                color = palette.accent,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
@@ -1223,14 +1285,14 @@ private fun LiveVoiceGlassStrip(
 
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color.White.copy(alpha = 0.08f),
+                color = palette.keyBg,
                 modifier = Modifier.clickable(enabled = !isRecording) { onCycleVoiceLang() }
             ) {
                 Text(
                     text = voiceLangShort,
-                    color = GovorunCyan,
+                    color = palette.keyText,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                 )
             }
@@ -1238,13 +1300,13 @@ private fun LiveVoiceGlassStrip(
             Spacer(modifier = Modifier.width(6.dp))
 
             val btnColor by animateColorAsState(
-                targetValue = if (isPreview) GovorunEmerald else TelegramBlue,
+                targetValue = if (isPreview) GovorunEmerald else palette.accent,
                 label = "imeVoiceAction"
             )
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .background(btnColor)
                     .clickable(enabled = !isFinalizing) { onTapPrimaryAction() }
@@ -1265,7 +1327,7 @@ private fun LiveVoiceGlassStrip(
                         imageVector = Icons.Rounded.Stop,
                         contentDescription = "Стоп",
                         tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -1275,6 +1337,7 @@ private fun LiveVoiceGlassStrip(
 
 @Composable
 private fun KeyRow(
+    palette: KeyboardPalette,
     keys: List<KeySpec>,
     isUpper: Boolean,
     isLetters: Boolean,
@@ -1285,10 +1348,11 @@ private fun KeyRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(palette.keyGapHorizontal)
     ) {
         for (k in keys) {
             CharKey(
+                palette = palette,
                 spec = k,
                 isUpper = isUpper && isLetters,
                 height = keyHeight,
@@ -1303,6 +1367,7 @@ private fun KeyRow(
 
 @Composable
 private fun CharKey(
+    palette: KeyboardPalette,
     spec: KeySpec,
     isUpper: Boolean,
     height: Dp,
@@ -1314,12 +1379,14 @@ private fun CharKey(
     var pressed by remember { mutableStateOf(false) }
     val label = if (isUpper) spec.primary.uppercase() else spec.primary
     val secondaryLabel = spec.secondary?.let { if (isUpper) it.uppercase() else it }
+    val shape = RoundedCornerShape(palette.keyCornerRadius)
 
     Box(
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (pressed) KeyBgPressed else KeyBg)
+            .shadow(if (pressed) 0.dp else palette.keyElevation, shape)
+            .clip(shape)
+            .background(if (pressed) palette.keyPressedBg else palette.keyBg)
             .pointerInput(spec.primary, spec.secondary) {
                 detectTapGestures(
                     onPress = {
@@ -1339,7 +1406,7 @@ private fun CharKey(
         if (secondaryLabel != null) {
             Text(
                 text = secondaryLabel,
-                color = Color(0xFF94A3B8),
+                color = palette.secondaryText,
                 fontSize = 10.sp,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -1348,9 +1415,9 @@ private fun CharKey(
         }
         Text(
             text = label,
-            color = Color(0xFFF8FAFC),
+            color = palette.keyText,
             fontSize = fontSizeSp.sp,
-            fontWeight = FontWeight.Normal,
+            fontWeight = palette.keyFontWeight,
             modifier = Modifier.align(Alignment.Center)
         )
     }
@@ -1358,20 +1425,24 @@ private fun CharKey(
 
 @Composable
 private fun SpecialKey(
+    palette: KeyboardPalette,
     modifier: Modifier = Modifier,
     height: Dp,
-    bg: Color = SpecialKeyBg,
-    pressedBg: Color = SpecialKeyBgPressed,
+    cornerRadius: Dp = palette.specialCornerRadius,
+    bg: Color = palette.specialKeyBg,
+    pressedBg: Color = palette.specialKeyPressedBg,
     onTap: () -> Unit,
     onLongPress: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(8.dp))
+            .shadow(if (pressed) 0.dp else palette.keyElevation, shape)
+            .clip(shape)
             .background(if (pressed) pressedBg else bg)
             .pointerInput(onTap, onLongPress) {
                 detectTapGestures(
@@ -1395,18 +1466,21 @@ private fun SpecialKey(
 
 @Composable
 private fun BackspaceKey(
+    palette: KeyboardPalette,
     modifier: Modifier = Modifier,
     height: Dp,
     onStart: () -> Unit,
     onStop: () -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(palette.specialCornerRadius)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (pressed) SpecialKeyBgPressed else SpecialKeyBg)
+            .shadow(if (pressed) 0.dp else palette.keyElevation, shape)
+            .clip(shape)
+            .background(if (pressed) palette.specialKeyPressedBg else palette.specialKeyBg)
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
@@ -1422,7 +1496,7 @@ private fun BackspaceKey(
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.Backspace,
             contentDescription = "Удалить",
-            tint = Color(0xFFE2E8F0),
+            tint = palette.specialIconTint,
             modifier = Modifier.size(22.dp)
         )
     }
@@ -1430,6 +1504,7 @@ private fun BackspaceKey(
 
 @Composable
 private fun EmojiPanel(
+    palette: KeyboardPalette,
     onEmoji: (String) -> Unit,
     onBackToLetters: () -> Unit,
     onStartBackspace: () -> Unit,
@@ -1438,7 +1513,7 @@ private fun EmojiPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(234.dp),
+            .height(238.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         LazyVerticalGrid(
@@ -1468,14 +1543,16 @@ private fun EmojiPanel(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SpecialKey(
+                palette = palette,
                 modifier = Modifier.weight(1.6f),
                 height = 44.dp,
                 onTap = onBackToLetters
             ) {
-                Text("АБВ", color = Color(0xFFE2E8F0), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text("АБВ", color = palette.specialIconTint, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
             Spacer(modifier = Modifier.weight(3.5f))
             BackspaceKey(
+                palette = palette,
                 modifier = Modifier.weight(1.5f),
                 height = 44.dp,
                 onStart = onStartBackspace,

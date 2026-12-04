@@ -38,8 +38,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ru.sinitsada.govorun.ime.KeyboardThemeResolver
 import ru.sinitsada.govorun.model.AnimationStyle
 import ru.sinitsada.govorun.model.AppSettings
+import ru.sinitsada.govorun.model.KeyboardStyle
+import ru.sinitsada.govorun.model.KeyboardThemeMode
 import ru.sinitsada.govorun.model.LanguageChoice
 import ru.sinitsada.govorun.model.ReplacementRule
 import ru.sinitsada.govorun.model.TriggerMode
@@ -125,6 +128,46 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        // Adaptive keyboard appearance (OEM style + Light/Dark theme)
+        SettingsCard(title = "Внешний вид клавиатуры") {
+            val detected = remember { KeyboardThemeResolver.detectDeviceStyle() }
+            Text(
+                text = "Стиль клавиш (определено для этого телефона: ${detected.title}):",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (style in KeyboardStyle.entries) {
+                    FilterChip(
+                        selected = settings.keyboardStyle == style,
+                        onClick = { onUpdateSettings { it.copy(keyboardStyle = style) } },
+                        label = { Text(style.title) }
+                    )
+                }
+            }
+
+            Text(
+                text = "Светлая / тёмная тема:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (themeMode in KeyboardThemeMode.entries) {
+                    FilterChip(
+                        selected = settings.keyboardThemeMode == themeMode,
+                        onClick = { onUpdateSettings { it.copy(keyboardThemeMode = themeMode) } },
+                        label = { Text(themeMode.title) }
+                    )
+                }
+            }
         }
 
         // Keyboard & live glass bar settings

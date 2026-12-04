@@ -12,10 +12,10 @@
   - Вкладка **«Модели»**: проверка обновлений `dkaraush/tinyasr`, скачивание любых языковых моделей + `Silero VAD` с проверкой HTTPS-хостов GitHub, Path Traversal, Git blob SHA-1 и защитой от gzip-бомб.
   - Памятка `КАК ОТКРЫТЬ.txt` внутри DMG + приветствие про «Конфиденциальность и безопасность» при первом запуске.
   - Репозитории синхронизированы: приватный Gitea (`gitea`) и публичный GitHub (`https://github.com/SinitsaDA/govorun`, Release `v1.1.0`).
-- **Готово (Android v1.3.0):**
+- **Готово (Android v1.4.0):**
   - Нативное Kotlin + Jetpack Compose приложение **Govorun** (`ru.sinitsada.govorun`) в подпапке `android/`.
   - Rust JNI-обёртка `android/tinyasr-jni/` (`libtinyasr.so` под `arm64-v8a` и `armeabi-v7a` с привязкой к большим ядрам CPU по `cpu_capacity` и потоковым режимом `tinyasr::Session`).
-  - Полноценная **«Клавиатура Говорун»** (`GovorunImeService` + `KeyboardLayouts`): русская (ЙЦУКЕН, `ё`/`ъ` по удержанию `е`/`ь`) и английская (QWERTY) раскладки, верхний ряд цифр `1–0`, символы (`?123`/`#+=`), эмодзи, умный Shift/CapsLock, удаление с автоповтором, умный Enter и встроенная синяя кнопка **«Голос»** с живой стеклянной строкой расшифровки (нажатие на текст вставляет его в чат, «Отмена» сбрасывает).
+  - Полноценная **«Клавиатура Говорун»** (`GovorunImeService` + `KeyboardLayouts` + `KeyboardTheme`): адаптивный дизайн под родную клавиатуру телефона (Samsung One UI, Xiaomi HyperOS, Oppo/OnePlus, Google/Sony Material You) с мгновенным переключением светлой и тёмной темы вслед за системой; русская (ЙЦУКЕН, `ё`/`ъ` по удержанию `е`/`ь`) и английская (QWERTY) раскладки, верхний ряд цифр `1–0`, символы (`!#1`/`#+=`), эмодзи, умный Shift/CapsLock, удаление с автоповтором, умный Enter и встроенная кнопка **«Говорун»** с живой стеклянной строкой расшифровки.
   - Дополнительно: плавающая кнопка поверх других клавиатур (`GovorunAccessibilityService`) для тех, кто хочет остаться на Samsung Keyboard / Gboard.
   - Основное приложение с 4 вкладками (**Старт** с настройкой в 3 простых шага + поле теста, **Настройки + словарь**, **Модели** с проверкой HTTPS/SHA-1/лимитов, **История**).
   - Автоматическая сборка `.apk` через GitHub Actions (`.github/workflows/release-android.yml`): `Govorun-android-arm64.apk` и `Govorun-android-universal.apk` + публикация в GitHub Releases.

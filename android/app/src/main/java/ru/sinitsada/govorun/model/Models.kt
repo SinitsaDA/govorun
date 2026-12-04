@@ -44,11 +44,29 @@ data class DictationRecord(
 )
 
 @Serializable
+enum class KeyboardStyle(val title: String) {
+    AUTO("Авто (под телефон)"),
+    SAMSUNG("Samsung One UI"),
+    XIAOMI("Xiaomi HyperOS"),
+    OPPO("Oppo / OnePlus"),
+    MATERIAL_YOU("Google / Material You")
+}
+
+@Serializable
+enum class KeyboardThemeMode(val title: String) {
+    SYSTEM("Как в системе"),
+    LIGHT("Светлая"),
+    DARK("Тёмная")
+}
+
+@Serializable
 data class AppSettings(
     val activeModelId: String = "en-ru-uk",
     val languageCode: String = "ru",
     val triggerMode: TriggerMode = TriggerMode.TOGGLE,
     val animationStyle: AnimationStyle = AnimationStyle.FLOW,
+    val keyboardStyle: KeyboardStyle = KeyboardStyle.AUTO,
+    val keyboardThemeMode: KeyboardThemeMode = KeyboardThemeMode.SYSTEM,
     val appendTrailingSpace: Boolean = true,
     val hapticFeedback: Boolean = true,
     val autoCheckUpdates: Boolean = true,
