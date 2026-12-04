@@ -106,31 +106,57 @@ class ModelManager(private val context: Context) {
 
     suspend fun ensureBundledModelsExtracted() = withContext(Dispatchers.IO) {
         val buildInfo = _state.value.buildInfo
-        val bundledPairs = listOf(
-            "models/en-ru-uk.tzf.gz" to "en-ru-uk.tzf",
-            "models/silero_vad.onnx.gz" to "silero_vad.onnx"
-        )
-        for ((assetPath, targetName) in bundledPairs) {
+        val bundledFiles = listOf("en-ru-uk.tzf", "silero_vad.onnx")
+        for (targetName in bundledFiles) {
             val target = ModelSecurity.safeFileInsideDir(modelsDir, targetName) ?: continue
             if (target.exists() && target.length() > 1024) continue
-            runCatching {
-                context.assets.open(assetPath).use { assetStream ->
-                    val tmp = File(modelsDir, "$targetName.tmp-${UUID.randomUUID()}")
-                    try {
-                        ModelSecurity.gunzipWithLimit(assetStream, tmp)
-                        if (target.exists()) target.delete()
-                        if (!tmp.renameTo(target)) {
-                            tmp.copyTo(target, overwrite = true)
-                            tmp.delete()
+
+            val tmp = File(modelsDir, "$targetName.tmp-${UUID.randomUUID()}")
+            try {
+                // Copy directly from uncompressed APK asset (preferred), or fall back to .gz if present
+                val extracted = runCatching {
+                    context.assets.open("models/$targetName").use { input ->
+                        copyWithLimit(input, tmp, ModelSecurity.MAX_UNPACKED_BYTES)
+                    }
+                    true
+                }.getOrElse {
+                    runCatching {
+                        context.assets.open("models/$targetName.gz").use { gzInput ->
+                            ModelSecurity.gunzipWithLimit(gzInput, tmp, ModelSecurity.MAX_UNPACKED_BYTES)
                         }
-                    } finally {
-                        if (tmp.exists()) tmp.delete()
+                        true
+                    }.getOrDefault(false)
+                }
+
+                if (extracted && tmp.exists() && tmp.length() > 1024) {
+                    if (target.exists()) target.delete()
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
                     }
                 }
+            } finally {
+                if (tmp.exists()) tmp.delete()
             }
         }
         scanInstalledFiles(buildInfo)
         saveManifest()
+    }
+
+    private fun copyWithLimit(input: java.io.InputStream, destFile: File, maxBytes: Long) {
+        val buf = ByteArray(65_536)
+        var total = 0L
+        FileOutputStream(destFile).use { out ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw ModelSecurityException("Размер встроенного файла модели превышает лимит безопасности.")
+                }
+                out.write(buf, 0, n)
+            }
+        }
     }
 
     fun resolveModelFile(modelId: String): File? {

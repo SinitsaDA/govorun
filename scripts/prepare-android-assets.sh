@@ -59,9 +59,10 @@ verify_sha256 "$MODELS_DIR/silero_vad.onnx.gz" "$MODEL_VAD_SHA256"
 gunzip -kf "$MODELS_DIR/en-ru-uk.tzf.gz"
 gunzip -kf "$MODELS_DIR/silero_vad.onnx.gz"
 
-# Copy compressed archives into Android APK assets (unpacked once on first app start)
-cp "$MODELS_DIR/en-ru-uk.tzf.gz" "$ANDROID_MODELS_DIR/en-ru-uk.tzf.gz"
-cp "$MODELS_DIR/silero_vad.onnx.gz" "$ANDROID_MODELS_DIR/silero_vad.onnx.gz"
+# Copy verified unpacked models into Android APK assets (AAPT2 strips .gz anyway)
+rm -f "$ANDROID_MODELS_DIR"/*.gz
+cp "$MODELS_DIR/en-ru-uk.tzf" "$ANDROID_MODELS_DIR/en-ru-uk.tzf"
+cp "$MODELS_DIR/silero_vad.onnx" "$ANDROID_MODELS_DIR/silero_vad.onnx"
 
 TINYASR_DATE="$(git -C "$TINYASR_DIR" show -s --format=%cI HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
 MODEL_BLOB_SHA="$(git_blob_sha1 "$MODELS_DIR/en-ru-uk.tzf.gz")"
@@ -77,4 +78,4 @@ cat > "$ANDROID_ASSETS_DIR/TinyASRBuildInfo.json" <<EOF
 EOF
 
 echo "==> Android assets ready:"
-ls -lh "$ANDROID_MODELS_DIR/en-ru-uk.tzf.gz" "$ANDROID_MODELS_DIR/silero_vad.onnx.gz" "$ANDROID_ASSETS_DIR/TinyASRBuildInfo.json"
+ls -lh "$ANDROID_MODELS_DIR/en-ru-uk.tzf" "$ANDROID_MODELS_DIR/silero_vad.onnx" "$ANDROID_ASSETS_DIR/TinyASRBuildInfo.json"
