@@ -26,10 +26,21 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 self?.updateIcon(for: phase)
             }
             .store(in: &cancellables)
+
+        controller.settingsStore.$settings
+            .map(\.hudPosition)
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateIcon(for: self.controller.phase)
+            }
+            .store(in: &cancellables)
     }
 
     private func updateIcon(for phase: DictationPhase) {
         guard let button = statusItem.button else { return }
+        let hudHidden = (controller.settingsStore.settings.hudPosition == .off)
         let symbolName: String
         let tint: NSColor?
 
@@ -44,11 +55,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             symbolName = "waveform"
             tint = nil
         case .recording:
-            symbolName = "record.circle.fill"
-            tint = .systemRed
+            // Do not duplicate recording indicator in menu bar when notch/floating HUD is visible
+            symbolName = hudHidden ? "record.circle.fill" : "waveform"
+            tint = hudHidden ? .systemRed : nil
         case .transcribing:
-            symbolName = "sparkles"
-            tint = .systemBlue
+            symbolName = hudHidden ? "sparkles" : "waveform"
+            tint = hudHidden ? .systemBlue : nil
         }
 
         if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Govorun") {
