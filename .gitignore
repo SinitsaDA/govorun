@@ -1,0 +1,26 @@
+# macOS
+.DS_Store
+*.swp
+
+# Swift / Xcode
+.build/
+.swiftpm/
+DerivedData/
+dist/
+*.app/
+*.dmg
+
+# Third-party tinyasr sources, build artifacts, and model weights (fetched by build script)
+vendor/
+*.tzf
+*.tzf.gz
+*.onnx
+*.onnx.gz
+*.a
+*.dylib
+
+# Secrets / local env
+.env
+.env.*
+*.pem
+*.key
