@@ -51,7 +51,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             tint = .systemBlue
         }
 
-        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "TinyDictate") {
+        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Govorun") {
             if let tint {
                 let config = NSImage.SymbolConfiguration(paletteColors: [tint])
                 let colored = img.withSymbolConfiguration(config) ?? img
@@ -68,7 +68,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.removeAllItems()
 
         let cfg = controller.settingsStore.settings
-        let statusTitle = "TinyDictate — \(controller.statusMessage)"
+        let statusTitle = "Govorun — \(controller.statusMessage)"
         let statusItemEntry = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
         statusItemEntry.isEnabled = false
         menu.addItem(statusItemEntry)
@@ -138,7 +138,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
-        let quitItem = NSMenuItem(title: "Выйти из TinyDictate", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Выйти из Govorun", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
     }

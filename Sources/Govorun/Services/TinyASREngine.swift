@@ -32,7 +32,7 @@ private struct TinyASRWord: Decodable {
 }
 
 final class TinyASREngine: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "ru.sinitsada.TinyDictate.asr", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "ru.sinitsada.Govorun.asr", qos: .userInitiated)
     private var models: OpaquePointer?
     private(set) var availableLanguages: [String] = []
     private(set) var performanceCores: UInt32 = 1
@@ -134,7 +134,7 @@ final class TinyASREngine: @unchecked Sendable {
 
         // Prefer downloaded/updated models in Application Support first!
         if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            candidates.append(appSupport.appendingPathComponent("TinyDictate/Models", isDirectory: true))
+            candidates.append(appSupport.appendingPathComponent("Govorun/Models", isDirectory: true))
         }
         if let resURL = Bundle.main.resourceURL {
             candidates.append(resURL.appendingPathComponent("Models", isDirectory: true))

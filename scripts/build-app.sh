@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="TinyDictate"
-BUNDLE_ID="ru.sinitsada.TinyDictate"
+APP_NAME="Govorun"
+BUNDLE_ID="ru.sinitsada.Govorun"
 VERSION="1.1.0"
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/$APP_NAME.app"
@@ -95,7 +95,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>TinyDictate использует микрофон для локального распознавания речи на вашем Mac. Аудио никуда не отправляется.</string>
+    <string>Govorun использует микрофон для локального распознавания речи на вашем Mac. Аудио никуда не отправляется.</string>
 </dict>
 </plist>
 PLIST

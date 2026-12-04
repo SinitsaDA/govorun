@@ -15,7 +15,7 @@ enum LaunchAtLoginManager {
         case .notRegistered:
             return "Выключен"
         case .notFound:
-            return "Запустите из TinyDictate.app (в папке «Программы»)"
+            return "Запустите из Govorun.app (в папке «Программы»)"
         @unknown default:
             return "Неизвестно"
         }

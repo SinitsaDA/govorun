@@ -133,7 +133,7 @@ struct SettingsView: View {
                     .tag(0)
 
                 audioAndPasteTab
-                    .tabItem { Label("Звук и вставка", systemImage: "waveform") }
+                    .tabItem { Label("Вид и звук", systemImage: "waveform") }
                     .tag(1)
 
                 modelsTab
@@ -174,7 +174,7 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("TinyDictate")
+                Text("Govorun")
                     .font(.system(size: 15, weight: .semibold))
                 Text(controller.statusMessage)
                     .font(.system(size: 12))
@@ -362,10 +362,10 @@ struct SettingsView: View {
                 HStack {
                     Image(systemName: controller.hasAccessibilityPermission ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                         .foregroundStyle(controller.hasAccessibilityPermission ? Color.green : Color.orange)
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("Универсальный доступ (Accessibility)")
                             .font(.system(size: 13, weight: .medium))
-                        Text(controller.hasAccessibilityPermission ? "Доступ разрешён — горячая клавиша и авто-вставка работают" : "Нужен для отслеживания клавиши в других программах и вставки текста")
+                        Text(controller.hasAccessibilityPermission ? "Доступ разрешён — горячая клавиша и авто-вставка работают" : "Нужен для авто-вставки текста (иначе текст только копируется в буфер). Если тумблер в настройках уже включён после обновления, удалите запись кнопкой «−» и добавьте Govorun снова.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -393,6 +393,84 @@ struct SettingsView: View {
     private var audioAndPasteTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                GroupBox("Индикатор и анимация записи") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Расположение:")
+                                .frame(width: 110, alignment: .leading)
+                            Picker("", selection: $store.settings.hudPosition) {
+                                ForEach(HUDPosition.allCases) { pos in
+                                    Text(pos.title).tag(pos)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+
+                            Button("Показать на экране") {
+                                controller.previewHUD()
+                            }
+                            .controlSize(.small)
+                            .disabled(store.settings.hudPosition == .off || controller.phase != .idle)
+                        }
+
+                        if store.settings.hudPosition != .off {
+                            Text("Стиль анимации (живой предпросмотр — нажмите, чтобы выбрать):")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                            LazyVGrid(columns: [
+                                GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10)
+                            ], spacing: 10) {
+                                ForEach(HUDAnimationStyle.allCases) { anim in
+                                    let selected = store.settings.hudAnimation == anim
+                                    Button {
+                                        store.settings.hudAnimation = anim
+                                        controller.previewHUD()
+                                    } label: {
+                                        VStack(spacing: 6) {
+                                            VoiceAnimationView(
+                                                style: anim,
+                                                level: 0.65,
+                                                bars: [],
+                                                isTranscribing: false,
+                                                isDemo: true
+                                            )
+                                            .frame(height: 28)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 6)
+                                            .frame(maxWidth: .infinity)
+                                            .background(Color.black, in: RoundedRectangle(cornerRadius: 8))
+
+                                            VStack(spacing: 1) {
+                                                Text(anim.title)
+                                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                                    .foregroundStyle(.primary)
+                                                Text(anim.subtitle)
+                                                    .font(.system(size: 10))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        .padding(7)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .fill(selected ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: selected ? 1.8 : 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+
                 GroupBox("Микрофон и звук") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
@@ -423,7 +501,6 @@ struct SettingsView: View {
 
                         Toggle("Приглушать звук на Mac во время записи", isOn: $store.settings.muteOtherAudio)
                         Toggle("Тихие звуковые сигналы старта и окончания", isOn: $store.settings.playSounds)
-                        Toggle("Показывать плавающий индикатор записи сверху экрана", isOn: $store.settings.showHUD)
                     }
                     .padding(8)
                 }

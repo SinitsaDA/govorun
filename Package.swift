@@ -6,13 +6,13 @@ let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().pat
 let tinyasrLibDir = "\(packageDir)/vendor/tinyasr/target/release"
 
 let package = Package(
-    name: "TinyDictate",
+    name: "Govorun",
     defaultLocalization: "ru",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "TinyDictate", targets: ["TinyDictate"])
+        .executable(name: "Govorun", targets: ["Govorun"])
     ],
     targets: [
         .target(
@@ -21,9 +21,9 @@ let package = Package(
             publicHeadersPath: "include"
         ),
         .executableTarget(
-            name: "TinyDictate",
+            name: "Govorun",
             dependencies: ["CTinyASR"],
-            path: "Sources/TinyDictate",
+            path: "Sources/Govorun",
             linkerSettings: [
                 .unsafeFlags(["-L\(tinyasrLibDir)", "-ltinyasr"]),
                 .linkedFramework("AppKit"),

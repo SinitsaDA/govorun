@@ -9,7 +9,6 @@ struct TextInserter {
             let pattern = rule.from.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !pattern.isEmpty else { continue }
             let escaped = NSRegularExpression.escapedPattern(for: pattern)
-            // Match whole word/phrase boundaries for Cyrillic & Latin letters/digits
             let regexPattern = "(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])"
             let options: NSRegularExpression.Options = rule.caseInsensitive ? [.caseInsensitive] : []
             if let regex = try? NSRegularExpression(pattern: regexPattern, options: options) {
@@ -28,7 +27,7 @@ struct TextInserter {
     }
 
     /// Inserts text into the active app via Cmd+V, optionally restoring the prior clipboard contents.
-    /// Returns true if paste event was posted, false if only copied (e.g. copyOnly or no Accessibility).
+    /// Returns true if paste event was scheduled, false if only copied (e.g. copyOnly or no Accessibility).
     @MainActor
     static func insert(_ text: String, copyOnly: Bool, restoreClipboard: Bool, hasAccessibility: Bool) -> Bool {
         let pb = NSPasteboard.general
@@ -45,10 +44,14 @@ struct TextInserter {
         pb.setString(text, forType: .string)
         let ourChangeCount = pb.changeCount
 
-        postCommandV()
+        // Short settle delay so the pasteboard server & target app observe the new clipboard before Cmd+V
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+            postCommandV()
+        }
 
         if restoreClipboard {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            // Generous 500ms delay so Electron/Chromium apps finish reading the clipboard before restoration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.50) {
                 guard pb.changeCount == ourChangeCount else { return }
                 restorePasteboard(pb, from: snapshot)
             }
@@ -83,7 +86,9 @@ struct TextInserter {
     }
 
     private static func postCommandV() {
-        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+        guard let source = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState) else {
+            return
+        }
         let vKey = CGKeyCode(kVK_ANSI_V)
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: vKey, keyDown: false) else {
@@ -91,7 +96,10 @@ struct TextInserter {
         }
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
-        keyDown.post(tap: .cgSessionEventTap)
-        keyUp.post(tap: .cgSessionEventTap)
+        keyDown.post(tap: .cghidEventTap)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) {
+            keyUp.post(tap: .cghidEventTap)
+        }
     }
 }

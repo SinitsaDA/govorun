@@ -37,6 +37,7 @@ final class AppController: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var recordingStartedAt: Date?
     private var durationTimer: Timer?
+    private var previewTimer: Timer?
     private var currentLevel: Float = 0
     private var permissionPollTimer: Timer?
 
@@ -61,10 +62,12 @@ final class AppController: ObservableObject {
             .sink { [weak self] newSettings in
                 guard let self else { return }
                 self.hotkeyMonitor.configure(spec: newSettings.hotkey, mode: newSettings.triggerMode)
+                self.hud.configure(position: newSettings.hudPosition, style: newSettings.hudAnimation)
             }
             .store(in: &cancellables)
 
         hotkeyMonitor.configure(spec: settingsStore.settings.hotkey, mode: settingsStore.settings.triggerMode)
+        hud.configure(position: settingsStore.settings.hudPosition, style: settingsStore.settings.hudAnimation)
         hotkeyMonitor.start()
 
         Task {
@@ -190,8 +193,53 @@ final class AppController: ObservableObject {
         }
     }
 
+    func previewHUD() {
+        guard phase == .idle else { return }
+        previewTimer?.invalidate()
+        previewTimer = nil
+
+        let cfg = settingsStore.settings
+        guard cfg.hudPosition != .off else {
+            hud.hideImmediately()
+            return
+        }
+
+        hud.configure(position: cfg.hudPosition, style: cfg.hudAnimation)
+        let started = Date()
+        hud.showRecording(level: 0.45, durationSec: 0, hotkeyHint: cfg.hotkey.shortBadge)
+
+        previewTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
+            Task { @MainActor in
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                if self.phase != .idle {
+                    timer.invalidate()
+                    self.previewTimer = nil
+                    return
+                }
+                let elapsed = Date().timeIntervalSince(started)
+                if elapsed >= 2.6 {
+                    timer.invalidate()
+                    self.previewTimer = nil
+                    self.hud.showTranscribing()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+                        guard let self, self.phase == .idle else { return }
+                        self.hud.showResult(pasted: true, preview: "Говорун готов к работе!")
+                    }
+                    return
+                }
+                let simulated = Float(0.28 + 0.58 * abs(sin(elapsed * 4.4)) * (0.65 + 0.35 * sin(elapsed * 9.1)))
+                self.hud.showRecording(level: simulated, durationSec: elapsed, hotkeyHint: cfg.hotkey.shortBadge)
+            }
+        }
+    }
+
     func startRecording() {
         guard phase == .idle else { return }
+        previewTimer?.invalidate()
+        previewTimer = nil
 
         if !PermissionsManager.hasMicrophoneAccess {
             if PermissionsManager.microphoneStatus == .notDetermined {
@@ -227,7 +275,7 @@ final class AppController: ObservableObject {
             ) { [weak self] level in
                 guard let self, self.phase == .recording else { return }
                 self.currentLevel = level
-                if self.settingsStore.settings.showHUD {
+                if self.settingsStore.settings.hudPosition != .off {
                     let dur = Date().timeIntervalSince(self.recordingStartedAt ?? Date())
                     self.hud.showRecording(level: level, durationSec: dur, hotkeyHint: self.settingsStore.settings.hotkey.shortBadge)
                 }
@@ -235,14 +283,14 @@ final class AppController: ObservableObject {
             phase = .recording
             statusMessage = "Запись речи…"
 
-            if cfg.showHUD {
+            if cfg.hudPosition != .off {
                 hud.showRecording(level: 0.15, durationSec: 0, hotkeyHint: cfg.hotkey.shortBadge)
             }
 
             durationTimer?.invalidate()
             durationTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.phase == .recording, self.settingsStore.settings.showHUD else { return }
+                    guard let self, self.phase == .recording, self.settingsStore.settings.hudPosition != .off else { return }
                     let dur = Date().timeIntervalSince(self.recordingStartedAt ?? Date())
                     self.hud.showRecording(level: self.currentLevel, durationSec: dur, hotkeyHint: self.settingsStore.settings.hotkey.shortBadge)
                 }
@@ -266,7 +314,7 @@ final class AppController: ObservableObject {
         if settingsStore.settings.playSounds {
             soundPlayer.playCancel()
         }
-        if settingsStore.settings.showHUD {
+        if settingsStore.settings.hudPosition != .off {
             hud.showCancelled()
         }
     }
@@ -295,7 +343,7 @@ final class AppController: ObservableObject {
 
         phase = .transcribing
         statusMessage = "Распознавание…"
-        if cfg.showHUD {
+        if cfg.hudPosition != .off {
             hud.showTranscribing()
         }
 
@@ -339,7 +387,7 @@ final class AppController: ObservableObject {
                 )
 
                 statusMessage = "Готово за \(res.elapsedMs) мс (\(res.detectedLanguage))"
-                if settingsStore.settings.showHUD {
+                if settingsStore.settings.hudPosition != .off {
                     hud.showResult(pasted: pasted, preview: record.text)
                 }
             } catch {

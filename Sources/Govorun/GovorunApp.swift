@@ -3,7 +3,7 @@ import SwiftUI
 
 @main
 @MainActor
-final class TinyDictateMain: NSObject, NSApplicationDelegate {
+final class GovorunMain: NSObject, NSApplicationDelegate {
     private var controller: AppController!
     private var menuBar: MenuBarController!
     private var settingsWindow: NSWindow?
@@ -15,7 +15,7 @@ final class TinyDictateMain: NSObject, NSApplicationDelegate {
             return
         }
         let app = NSApplication.shared
-        let delegate = TinyDictateMain()
+        let delegate = GovorunMain()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
         app.run()
@@ -86,7 +86,7 @@ final class TinyDictateMain: NSObject, NSApplicationDelegate {
         )
         let hosting = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hosting)
-        window.title = "TinyDictate — Настройки"
+        window.title = "Govorun — Настройки"
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.center()

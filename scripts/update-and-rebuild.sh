@@ -24,16 +24,16 @@ cp "$TINYASR_DIR/include/tinyasr.h" "$ROOT_DIR/Sources/CTinyASR/include/tinyasr.
 echo "==> Пересборка libtinyasr.a..."
 (cd "$TINYASR_DIR" && cargo build --release --features c-api)
 
-echo "==> Пересборка TinyDictate.app..."
+echo "==> Пересборка Govorun.app..."
 bash "$ROOT_DIR/scripts/build-app.sh"
 
-if [ -d "/Applications/TinyDictate.app" ]; then
-    echo "==> Обновление /Applications/TinyDictate.app..."
-    pkill -x TinyDictate 2>/dev/null || true
+if [ -d "/Applications/Govorun.app" ]; then
+    echo "==> Обновление /Applications/Govorun.app..."
+    pkill -x Govorun 2>/dev/null || true
     sleep 0.5
-    rm -rf /Applications/TinyDictate.app
-    cp -R "$ROOT_DIR/dist/TinyDictate.app" /Applications/TinyDictate.app
-    open /Applications/TinyDictate.app
+    rm -rf /Applications/Govorun.app
+    cp -R "$ROOT_DIR/dist/Govorun.app" /Applications/Govorun.app
+    open /Applications/Govorun.app
 fi
 
 echo "==> Обновление завершено!"

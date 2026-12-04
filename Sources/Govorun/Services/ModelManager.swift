@@ -122,7 +122,7 @@ final class ModelManager: ObservableObject {
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        self.modelsDirectory = base.appendingPathComponent("TinyDictate/Models", isDirectory: true)
+        self.modelsDirectory = base.appendingPathComponent("Govorun/Models", isDirectory: true)
         self.manifestURL = modelsDirectory.appendingPathComponent("manifest.json")
         try? FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
 
@@ -281,11 +281,11 @@ final class ModelManager: ObservableObject {
 
         do {
             var modelsReq = URLRequest(url: URL(string: "https://api.github.com/repos/dkaraush/tinyasr/contents/models")!)
-            modelsReq.setValue("TinyDictate/1.0", forHTTPHeaderField: "User-Agent")
+            modelsReq.setValue("Govorun/1.1", forHTTPHeaderField: "User-Agent")
             modelsReq.timeoutInterval = 15
 
             var commitReq = URLRequest(url: URL(string: "https://api.github.com/repos/dkaraush/tinyasr/commits?path=src&per_page=1")!)
-            commitReq.setValue("TinyDictate/1.0", forHTTPHeaderField: "User-Agent")
+            commitReq.setValue("Govorun/1.1", forHTTPHeaderField: "User-Agent")
             commitReq.timeoutInterval = 15
 
             let finalModelsReq = modelsReq
@@ -377,7 +377,7 @@ final class ModelManager: ObservableObject {
             throw ModelManagerError.invalidResponse
         }
 
-        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("TinyDictate-dl-\(UUID().uuidString)", isDirectory: true)
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("Govorun-dl-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
@@ -442,7 +442,7 @@ final class ModelManager: ObservableObject {
 
     private func downloadFileWithProgress(from url: URL, to destination: URL, expectedSize: Int64) async throws {
         var req = URLRequest(url: url)
-        req.setValue("TinyDictate/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("Govorun/1.1", forHTTPHeaderField: "User-Agent")
         let (asyncBytes, response) = try await URLSession.shared.bytes(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw ModelManagerError.invalidResponse

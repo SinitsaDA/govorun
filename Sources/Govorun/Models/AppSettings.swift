@@ -92,6 +92,54 @@ struct LanguageChoice: Identifiable, Hashable {
     }
 }
 
+enum HUDPosition: String, Codable, CaseIterable, Identifiable {
+    case notch
+    case top
+    case bottom
+    case off
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .notch: return "В чёлке"
+        case .top: return "Сверху"
+        case .bottom: return "Снизу"
+        case .off: return "Выкл."
+        }
+    }
+}
+
+enum HUDAnimationStyle: String, Codable, CaseIterable, Identifiable {
+    case flow
+    case aurora
+    case spectrum
+    case pulse
+    case dots
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .flow: return "Поток"
+        case .aurora: return "Аврора"
+        case .spectrum: return "Спектр"
+        case .pulse: return "Пульс"
+        case .dots: return "Точки"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .flow: return "Световая волна (как Siri / Dictator)"
+        case .aurora: return "Неоновое сияние по контуру"
+        case .spectrum: return "Симметричный эквалайзер"
+        case .pulse: return "Пульсирующие кольца"
+        case .dots: return "Минималистичная волна точек"
+        }
+    }
+}
+
 struct StoredSettings: Codable, Equatable {
     var hotkey: HotkeySpec = .rightOption
     var triggerMode: TriggerMode = .hold
@@ -105,6 +153,8 @@ struct StoredSettings: Codable, Equatable {
     var restoreClipboard: Bool = true
     var copyOnly: Bool = false
     var showHUD: Bool = true
+    var hudPosition: HUDPosition = .notch
+    var hudAnimation: HUDAnimationStyle = .flow
     var appendTrailingSpace: Bool = true
     var beamWidth: Int = 4
     var replacements: [ReplacementRule] = [
@@ -117,7 +167,7 @@ struct StoredSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case hotkey, triggerMode, activeModelID, languageCode, language, autoCheckUpdates
         case preferredMicUID, avoidBluetoothMic, muteOtherAudio, playSounds
-        case restoreClipboard, copyOnly, showHUD, appendTrailingSpace, beamWidth, replacements
+        case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, appendTrailingSpace, beamWidth, replacements
     }
 
     init() {}
@@ -143,6 +193,12 @@ struct StoredSettings: Codable, Equatable {
         restoreClipboard = try c.decodeIfPresent(Bool.self, forKey: .restoreClipboard) ?? d.restoreClipboard
         copyOnly = try c.decodeIfPresent(Bool.self, forKey: .copyOnly) ?? d.copyOnly
         showHUD = try c.decodeIfPresent(Bool.self, forKey: .showHUD) ?? d.showHUD
+        if let pos = try c.decodeIfPresent(HUDPosition.self, forKey: .hudPosition) {
+            hudPosition = pos
+        } else {
+            hudPosition = showHUD ? d.hudPosition : .off
+        }
+        hudAnimation = try c.decodeIfPresent(HUDAnimationStyle.self, forKey: .hudAnimation) ?? d.hudAnimation
         appendTrailingSpace = try c.decodeIfPresent(Bool.self, forKey: .appendTrailingSpace) ?? d.appendTrailingSpace
         beamWidth = try c.decodeIfPresent(Int.self, forKey: .beamWidth) ?? d.beamWidth
         replacements = try c.decodeIfPresent([ReplacementRule].self, forKey: .replacements) ?? d.replacements
@@ -161,7 +217,9 @@ struct StoredSettings: Codable, Equatable {
         try c.encode(playSounds, forKey: .playSounds)
         try c.encode(restoreClipboard, forKey: .restoreClipboard)
         try c.encode(copyOnly, forKey: .copyOnly)
-        try c.encode(showHUD, forKey: .showHUD)
+        try c.encode(hudPosition != .off, forKey: .showHUD)
+        try c.encode(hudPosition, forKey: .hudPosition)
+        try c.encode(hudAnimation, forKey: .hudAnimation)
         try c.encode(appendTrailingSpace, forKey: .appendTrailingSpace)
         try c.encode(beamWidth, forKey: .beamWidth)
         try c.encode(replacements, forKey: .replacements)
@@ -183,12 +241,24 @@ final class SettingsStore: ObservableObject {
     private let maxHistoryCount = 100
 
     init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        self.appSupportDir = base.appendingPathComponent("TinyDictate", isDirectory: true)
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        self.appSupportDir = base.appendingPathComponent("Govorun", isDirectory: true)
         self.settingsURL = appSupportDir.appendingPathComponent("settings.json")
         self.historyURL = appSupportDir.appendingPathComponent("history.json")
 
-        try? FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+
+        // One-time migration from earlier TinyDictate directory if present
+        let legacyDir = base.appendingPathComponent("TinyDictate", isDirectory: true)
+        if !fm.fileExists(atPath: settingsURL.path),
+           fm.fileExists(atPath: legacyDir.appendingPathComponent("settings.json").path) {
+            try? fm.copyItem(at: legacyDir.appendingPathComponent("settings.json"), to: settingsURL)
+        }
+        if !fm.fileExists(atPath: historyURL.path),
+           fm.fileExists(atPath: legacyDir.appendingPathComponent("history.json").path) {
+            try? fm.copyItem(at: legacyDir.appendingPathComponent("history.json"), to: historyURL)
+        }
 
         if let data = try? Data(contentsOf: settingsURL),
            let decoded = try? JSONDecoder().decode(StoredSettings.self, from: data) {
