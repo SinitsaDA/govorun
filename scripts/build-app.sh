@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+APP_NAME="TinyDictate"
+BUNDLE_ID="ru.sinitsada.TinyDictate"
+VERSION="1.0.0"
+DIST_DIR="$ROOT_DIR/dist"
+APP_DIR="$DIST_DIR/$APP_NAME.app"
+LIB_PATH="$ROOT_DIR/vendor/tinyasr/target/release/libtinyasr.a"
+MODELS_DIR="$ROOT_DIR/vendor/models"
+
+if [ ! -f "$LIB_PATH" ] || [ ! -f "$MODELS_DIR/en-ru-uk.tzf" ] || [ ! -f "$MODELS_DIR/silero_vad.onnx" ]; then
+    echo "==> Сначала собираем tinyasr и модели..."
+    bash "$ROOT_DIR/scripts/fetch-and-build-tinyasr.sh"
+fi
+
+echo "==> Сборка Swift-приложения ($APP_NAME, release)..."
+(cd "$ROOT_DIR" && swift build -c release)
+
+BIN_PATH="$(cd "$ROOT_DIR" && swift build -c release --show-bin-path)/$APP_NAME"
+if [ ! -f "$BIN_PATH" ]; then
+    echo "Ошибка: бинарник не найден по пути $BIN_PATH" >&2
+    exit 1
+fi
+
+echo "==> Упаковка $APP_DIR..."
+rm -rf "$APP_DIR"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/Models"
+
+cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/$APP_NAME"
+cp "$MODELS_DIR/en-ru-uk.tzf" "$APP_DIR/Contents/Resources/Models/en-ru-uk.tzf"
+cp "$MODELS_DIR/silero_vad.onnx" "$APP_DIR/Contents/Resources/Models/silero_vad.onnx"
+
+# Generate AppIcon.icns
+ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
+rm -rf "$ICONSET_DIR"
+swift "$ROOT_DIR/scripts/make-icon.swift" "$ICONSET_DIR"
+iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+rm -rf "$ICONSET_DIR"
+
+cat > "$APP_DIR/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>ru</string>
+    <key>CFBundleExecutable</key>
+    <string>$APP_NAME</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>$BUNDLE_ID</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>$APP_NAME</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$VERSION</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>TinyDictate использует микрофон для локального распознавания речи на вашем Mac. Аудио никуда не отправляется.</string>
+</dict>
+</plist>
+PLIST
+
+echo "==> Подпись приложения (ad-hoc codesign)..."
+codesign --force --deep --sign - "$APP_DIR"
+
+echo "==> Готово! Размер бандла:"
+du -sh "$APP_DIR"

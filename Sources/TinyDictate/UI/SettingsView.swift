@@ -1,0 +1,572 @@
+import AppKit
+import Carbon.HIToolbox
+import SwiftUI
+
+@MainActor
+final class HotkeyRecorderState: ObservableObject {
+    var localMonitor: Any?
+    var pendingModifierKeyCode: UInt16?
+    var pendingModifierFlag: CGEventFlags?
+}
+
+@MainActor
+final class SettingsUIState: ObservableObject {
+    @Published var selectedTab = 0
+    @Published var testText = ""
+    @Published var newRuleFrom = ""
+    @Published var newRuleTo = ""
+    @Published var historyQuery = ""
+    let hotkeyRecorderState = HotkeyRecorderState()
+}
+
+struct HotkeyRecorderButton: View {
+    @Binding var spec: HotkeySpec
+    @Binding var isRecording: Bool
+    @ObservedObject var recorderState: HotkeyRecorderState
+
+    var body: some View {
+        Button {
+            if isRecording {
+                stopCapture()
+            } else {
+                startCapture()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isRecording ? "record.circle" : "keyboard")
+                    .foregroundStyle(isRecording ? .red : .accentColor)
+                Text(isRecording ? "Нажмите клавишу или сочетание… (Esc — отмена)" : spec.displayName)
+                    .font(.system(size: 13, weight: .medium))
+            }
+            .frame(minWidth: 230)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(isRecording ? Color.red.opacity(0.12) : Color(nsColor: .controlBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(isRecording ? Color.red.opacity(0.7) : Color.secondary.opacity(0.35), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .onDisappear {
+            stopCapture()
+        }
+    }
+
+    private func startCapture() {
+        stopCapture()
+        isRecording = true
+        recorderState.pendingModifierKeyCode = nil
+        recorderState.pendingModifierFlag = nil
+
+        recorderState.localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            if event.type == .keyDown {
+                if event.keyCode == UInt16(kVK_Escape) {
+                    stopCapture()
+                    return nil
+                }
+                let mods = HotkeySpec.relevantModifiers(from: event.modifierFlags)
+                let newSpec = HotkeySpec(kind: .keyCombo, keyCode: event.keyCode, modifiersRaw: mods.rawValue)
+                spec = newSpec
+                stopCapture()
+                return nil
+            }
+
+            if event.type == .flagsChanged {
+                let code = event.keyCode
+                guard let flag = HotkeySpec.modifierFlag(forKeyCode: code) else {
+                    return nil
+                }
+                let pressed = isFlagSet(flag, in: event.modifierFlags)
+                if pressed {
+                    recorderState.pendingModifierKeyCode = code
+                    recorderState.pendingModifierFlag = flag
+                } else if recorderState.pendingModifierKeyCode == code, let savedFlag = recorderState.pendingModifierFlag {
+                    // User pressed and released a single modifier key without combining it
+                    spec = HotkeySpec(kind: .modifierOnly, keyCode: code, modifiersRaw: savedFlag.rawValue)
+                    stopCapture()
+                }
+                return nil
+            }
+
+            return event
+        }
+    }
+
+    private func stopCapture() {
+        if let monitor = recorderState.localMonitor {
+            NSEvent.removeMonitor(monitor)
+            recorderState.localMonitor = nil
+        }
+        recorderState.pendingModifierKeyCode = nil
+        recorderState.pendingModifierFlag = nil
+        isRecording = false
+    }
+
+    private func isFlagSet(_ flag: CGEventFlags, in nsFlags: NSEvent.ModifierFlags) -> Bool {
+        switch flag {
+        case .maskSecondaryFn: return nsFlags.contains(.function)
+        case .maskAlternate: return nsFlags.contains(.option)
+        case .maskCommand: return nsFlags.contains(.command)
+        case .maskControl: return nsFlags.contains(.control)
+        case .maskShift: return nsFlags.contains(.shift)
+        default: return false
+        }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var controller: AppController
+    @ObservedObject var store: SettingsStore
+    @ObservedObject var uiState: SettingsUIState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+            TabView(selection: $uiState.selectedTab) {
+                generalTab
+                    .tabItem { Label("Основные", systemImage: "slider.horizontal.3") }
+                    .tag(0)
+
+                audioAndPasteTab
+                    .tabItem { Label("Звук и вставка", systemImage: "waveform") }
+                    .tag(1)
+
+                dictionaryTab
+                    .tabItem { Label("Словарь", systemImage: "text.book.closed") }
+                    .tag(2)
+
+                historyTab
+                    .tabItem { Label("История", systemImage: "clock.arrow.circlepath") }
+                    .tag(3)
+            }
+            .padding(16)
+        }
+        .frame(width: 620, height: 560)
+        .onAppear {
+            controller.refreshPermissions()
+            controller.refreshDevices()
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(LinearGradient(colors: [.blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 36, height: 36)
+                Image(systemName: "waveform.and.mic")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("TinyDictate")
+                    .font(.system(size: 15, weight: .semibold))
+                Text(controller.statusMessage)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            statusPill
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private var statusPill: some View {
+        switch controller.phase {
+        case .loadingModel:
+            Label("Загрузка…", systemImage: "hourglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .modelError:
+            Button("Повторить") {
+                Task { await controller.loadEngine() }
+            }
+            .controlSize(.small)
+        case .idle:
+            Label("Готов", systemImage: "checkmark.circle.fill")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.green)
+        case .recording:
+            Label("Запись", systemImage: "record.circle.fill")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.red)
+        case .transcribing:
+            Label("Распознаю", systemImage: "sparkles")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.blue)
+        }
+    }
+
+    // MARK: - Tab 1: General
+
+    private var generalTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                permissionsCard
+
+                GroupBox("Клавиша диктовки") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Горячая клавиша:")
+                                .frame(width: 140, alignment: .leading)
+                            HotkeyRecorderButton(
+                                spec: $store.settings.hotkey,
+                                isRecording: $controller.isRecordingHotkey,
+                                recorderState: uiState.hotkeyRecorderState
+                            )
+                            Spacer()
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("Быстрый выбор:")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ForEach(HotkeySpec.presets, id: \.title) { preset in
+                                Button(preset.spec.shortBadge) {
+                                    store.settings.hotkey = preset.spec
+                                }
+                                .controlSize(.small)
+                                .buttonStyle(.bordered)
+                                .tint(store.settings.hotkey == preset.spec ? .accentColor : nil)
+                            }
+                        }
+
+                        Divider()
+
+                        HStack(alignment: .top) {
+                            Text("Режим работы:")
+                                .frame(width: 140, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Picker("", selection: $store.settings.triggerMode) {
+                                    ForEach(TriggerMode.allCases) { mode in
+                                        Text(mode.title).tag(mode)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .frame(maxWidth: 320)
+
+                                Text(store.settings.triggerMode.description)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .padding(8)
+                }
+
+                GroupBox("Язык и система") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Язык речи:")
+                                .frame(width: 140, alignment: .leading)
+                            Picker("", selection: $store.settings.language) {
+                                ForEach(LanguageOption.allCases) { lang in
+                                    Text(lang.title).tag(lang)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 320)
+                            Spacer()
+                        }
+
+                        Toggle(isOn: Binding(
+                            get: { controller.launchAtLoginEnabled },
+                            set: { controller.setLaunchAtLogin($0) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Запускать при входе в macOS")
+                                Text(controller.launchAtLoginError ?? LaunchAtLoginManager.statusDescription)
+                                    .font(.caption)
+                                    .foregroundStyle(controller.launchAtLoginError == nil ? Color.secondary : Color.orange)
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+
+                GroupBox("Проверка диктовки") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Кликните в поле ниже, нажмите \(store.settings.hotkey.displayName) и скажите фразу:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextEditor(text: $uiState.testText)
+                            .font(.system(size: 13))
+                            .frame(height: 62)
+                            .padding(4)
+                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
+                            )
+                    }
+                    .padding(8)
+                }
+            }
+            .padding(.trailing, 4)
+        }
+    }
+
+    private var permissionsCard: some View {
+        GroupBox("Разрешения macOS") {
+            VStack(spacing: 10) {
+                HStack {
+                    Image(systemName: controller.hasMicPermission ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .foregroundStyle(controller.hasMicPermission ? .green : .orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Микрофон")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(controller.hasMicPermission ? "Доступ разрешён" : "Нужен для записи речи на вашем Mac")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !controller.hasMicPermission {
+                        Button("Разрешить") {
+                            if PermissionsManager.microphoneStatus == .notDetermined {
+                                PermissionsManager.requestMicrophoneAccess { _ in
+                                    controller.refreshPermissions()
+                                }
+                            } else {
+                                PermissionsManager.openMicrophoneSettings()
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                Divider()
+
+                HStack {
+                    Image(systemName: controller.hasAccessibilityPermission ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .foregroundStyle(controller.hasAccessibilityPermission ? .green : .orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Универсальный доступ (Accessibility)")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(controller.hasAccessibilityPermission ? "Доступ разрешён — горячая клавиша и авто-вставка работают" : "Нужен для отслеживания клавиши в других программах и вставки текста")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !controller.hasAccessibilityPermission {
+                        HStack(spacing: 6) {
+                            Button("Запросить") {
+                                PermissionsManager.requestAccessibilityPrompt()
+                            }
+                            .controlSize(.small)
+                            Button("Открыть настройки") {
+                                PermissionsManager.openAccessibilitySettings()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    // MARK: - Tab 2: Audio & Paste
+
+    private var audioAndPasteTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GroupBox("Микрофон и звук") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Микрофон:")
+                                .frame(width: 110, alignment: .leading)
+                            Picker("", selection: $store.settings.preferredMicUID) {
+                                Text("Системный по умолчанию").tag("")
+                                ForEach(controller.inputDevices) { dev in
+                                    Text(dev.isBluetooth ? "\(dev.name) (Bluetooth)" : dev.name)
+                                        .tag(dev.uid)
+                                }
+                            }
+                            .labelsHidden()
+
+                            Button {
+                                controller.refreshDevices()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .help("Обновить список микрофонов")
+                        }
+
+                        Toggle("Не использовать микрофон Bluetooth-наушников (если выбран системный)", isOn: $store.settings.avoidBluetoothMic)
+                        Text("Сохраняет высокое качество музыки в AirPods/наушниках, переключая запись на микрофон MacBook.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 20)
+
+                        Toggle("Приглушать звук на Mac во время записи", isOn: $store.settings.muteOtherAudio)
+                        Toggle("Тихие звуковые сигналы старта и окончания", isOn: $store.settings.playSounds)
+                        Toggle("Показывать плавающий индикатор записи сверху экрана", isOn: $store.settings.showHUD)
+                    }
+                    .padding(8)
+                }
+
+                GroupBox("Вставка текста") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Только копировать в буфер обмена (не нажимать ⌘V автоматически)", isOn: $store.settings.copyOnly)
+                        Toggle("Возвращать прежнее содержимое буфера обмена после вставки", isOn: $store.settings.restoreClipboard)
+                            .disabled(store.settings.copyOnly)
+                        Toggle("Добавлять пробел в конце вставленного текста", isOn: $store.settings.appendTrailingSpace)
+                    }
+                    .padding(8)
+                }
+
+                GroupBox("Качество распознавания (tinyasr)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Ширина поиска (Beam):")
+                            Picker("", selection: $store.settings.beamWidth) {
+                                Text("1 — максимально быстро").tag(1)
+                                Text("4 — оптимально (рекомендуется)").tag(4)
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 260)
+                            Spacer()
+                        }
+                        Text("Модель en-ru-uk (Zipformer2 + Silero VAD) работает на 100% локально и автоматически расставляет знаки препинания и заглавные буквы.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(8)
+                }
+            }
+            .padding(.trailing, 4)
+        }
+    }
+
+    // MARK: - Tab 3: Dictionary
+
+    private var dictionaryTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Автоматическая замена слов и терминов после распознавания:")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                TextField("Как распознаётся (напр. гитеа)", text: $uiState.newRuleFrom)
+                    .textFieldStyle(.roundedBorder)
+                Image(systemName: "arrow.right")
+                    .foregroundStyle(.secondary)
+                TextField("На что заменить (напр. Gitea)", text: $uiState.newRuleTo)
+                    .textFieldStyle(.roundedBorder)
+                Button("Добавить") {
+                    let from = uiState.newRuleFrom.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let to = uiState.newRuleTo.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !from.isEmpty, !to.isEmpty else { return }
+                    store.settings.replacements.append(ReplacementRule(from: from, to: to))
+                    uiState.newRuleFrom = ""
+                    uiState.newRuleTo = ""
+                }
+                .disabled(uiState.newRuleFrom.trimmingCharacters(in: .whitespaces).isEmpty || uiState.newRuleTo.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+
+            List {
+                ForEach($store.settings.replacements) { $rule in
+                    HStack(spacing: 10) {
+                        Toggle("", isOn: $rule.enabled)
+                            .labelsHidden()
+                        TextField("Из", text: $rule.from)
+                            .textFieldStyle(.plain)
+                        Image(systemName: "arrow.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("В", text: $rule.to)
+                            .textFieldStyle(.plain)
+                            .fontWeight(.medium)
+                        Spacer()
+                        Button(role: .destructive) {
+                            store.settings.replacements.removeAll { $0.id == rule.id }
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .listStyle(.bordered)
+        }
+    }
+
+    // MARK: - Tab 4: History
+
+    private var historyTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                TextField("Поиск по истории…", text: $uiState.historyQuery)
+                    .textFieldStyle(.roundedBorder)
+                Button("Очистить") {
+                    store.clearHistory()
+                }
+                .disabled(store.history.isEmpty)
+            }
+
+            if filteredHistory.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.secondary.opacity(0.6))
+                    Text(store.history.isEmpty ? "История пока пуста" : "Ничего не найдено")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                List(filteredHistory) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(item.text)
+                            .font(.system(size: 13))
+                            .textSelection(.enabled)
+
+                        HStack(spacing: 10) {
+                            Text(item.createdAt, format: .dateTime.day().month().hour().minute())
+                            Text("·")
+                            Text(item.language.uppercased())
+                            Text("·")
+                            Text(String(format: "%.1f с → %d мс", item.audioDurationSec, item.recognitionTimeMs))
+                            Spacer()
+                            Button {
+                                TextInserter.copyToClipboard(item.text)
+                            } label: {
+                                Label("Копировать", systemImage: "doc.on.doc")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+                .listStyle(.bordered)
+            }
+        }
+    }
+
+    private var filteredHistory: [DictationRecord] {
+        let q = uiState.historyQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return store.history }
+        return store.history.filter { $0.text.lowercased().contains(q) }
+    }
+}
