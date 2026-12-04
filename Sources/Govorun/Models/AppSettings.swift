@@ -125,17 +125,17 @@ enum HUDAnimationStyle: String, Codable, CaseIterable, Identifiable {
         case .aurora: return "Аврора"
         case .spectrum: return "Спектр"
         case .pulse: return "Пульс"
-        case .dots: return "Точки"
+        case .dots: return "Волна"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .flow: return "Световая волна (как Siri / Dictator)"
-        case .aurora: return "Неоновое сияние по контуру"
-        case .spectrum: return "Симметричный эквалайзер"
-        case .pulse: return "Пульсирующие кольца"
-        case .dots: return "Минималистичная волна точек"
+        case .flow: return "Шёлковая волна (как Siri)"
+        case .aurora: return "Сияние по краю (Apple AI)"
+        case .spectrum: return "Тонкий эквалайзер iOS"
+        case .pulse: return "Светящийся пульс"
+        case .dots: return "Скользящий световой луч"
         }
     }
 }

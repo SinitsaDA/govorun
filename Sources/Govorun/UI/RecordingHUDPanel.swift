@@ -17,7 +17,7 @@ final class HUDViewModel: ObservableObject {
     @Published var position: HUDPosition = .notch
     @Published var style: HUDAnimationStyle = .flow
     @Published var level: Double = 0.2
-    @Published var bars: [Double] = Array(repeating: 0.16, count: 15)
+    @Published var bars: [Double] = Array(repeating: 0.14, count: 21)
     @Published var notchHeight: CGFloat = 0
     @Published var notchWidth: CGFloat = 0
 
@@ -26,8 +26,8 @@ final class HUDViewModel: ObservableObject {
     }
 
     func updateRecording(level: Float, durationSec: Double, hotkeyHint: String) {
-        let clamped = Double(min(1.0, max(0.08, level)))
-        self.level = clamped
+        let clamped = Double(min(1.0, max(0.06, level)))
+        self.level = self.level * 0.35 + clamped * 0.65
         state = .recording(level: level, durationSec: durationSec, hotkeyHint: hotkeyHint)
 
         var next = bars
@@ -35,23 +35,23 @@ final class HUDViewModel: ObservableObject {
         for i in 0..<next.count {
             let dist = abs(i - mid)
             if dist == 0 {
-                next[i] = next[i] * 0.35 + clamped * 0.65
+                next[i] = next[i] * 0.30 + self.level * 0.70
             } else {
                 let neighbor = i < mid ? bars[i + 1] : bars[i - 1]
-                let envelope = max(0.22, 1.0 - Double(dist) * 0.11)
-                next[i] = next[i] * 0.45 + neighbor * 0.55 * envelope
+                let envelope = max(0.18, 1.0 - Double(dist) * 0.085)
+                next[i] = next[i] * 0.42 + neighbor * 0.58 * envelope
             }
         }
         bars = next
     }
 
     func resetBars() {
-        level = 0.15
-        bars = Array(repeating: 0.16, count: 15)
+        level = 0.14
+        bars = Array(repeating: 0.14, count: 21)
     }
 }
 
-/// Reusable animated visualizer used both in the floating HUD and in Settings live previews.
+/// High-craft 60fps luminous visualizers with additive glow and curated Apple-inspired palettes.
 struct VoiceAnimationView: View {
     let style: HUDAnimationStyle
     let level: Double
@@ -62,176 +62,260 @@ struct VoiceAnimationView: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let effectiveLevel: Double = isDemo
-                ? (0.35 + 0.45 * abs(sin(t * 2.7)) * (0.6 + 0.4 * sin(t * 6.3)))
-                : (isTranscribing ? 0.38 : level)
+            let amp: Double = isDemo
+                ? (0.36 + 0.48 * pow(abs(sin(t * 2.1)), 1.3) * (0.65 + 0.35 * sin(t * 5.7)))
+                : (isTranscribing ? (0.32 + 0.18 * sin(t * 4.5)) : max(0.14, level))
 
             switch style {
             case .flow:
-                flowCanvas(t: t, amp: effectiveLevel)
+                siriLiquidFlow(t: t, amp: amp)
             case .aurora:
-                auroraRibbon(t: t, amp: effectiveLevel)
+                appleAuroraGlow(t: t, amp: amp)
             case .spectrum:
-                spectrumCanvas(t: t, amp: effectiveLevel)
+                iosSpectrum(t: t, amp: amp)
             case .pulse:
-                pulseCanvas(t: t, amp: effectiveLevel)
+                liquidPulse(t: t, amp: amp)
             case .dots:
-                dotsCanvas(t: t, amp: effectiveLevel)
+                luminousSweep(t: t, amp: amp)
             }
         }
     }
 
-    private func flowCanvas(t: Double, amp: Double) -> some View {
+    /// 1. Siri / Dictator style silky filled additive light waves
+    private func siriLiquidFlow(t: Double, amp: Double) -> some View {
         Canvas { ctx, size in
-            let midY = size.height / 2
             let w = size.width
-            let layers: [(speed: Double, freq: Double, phase: Double, scale: Double, colors: [Color], width: CGFloat)] = [
-                (4.6, 2.0, 0.0, 1.00, [Color.cyan, Color.blue, Color.purple], 2.2),
-                (3.4, 2.8, 1.7, 0.72, [Color.mint.opacity(0.85), Color.cyan.opacity(0.9), Color.indigo], 1.7),
-                (5.8, 1.5, 3.1, 0.55, [Color.pink.opacity(0.7), Color.purple.opacity(0.85), Color.cyan.opacity(0.8)], 1.3)
+            let midY = size.height / 2
+            ctx.blendMode = .plusLighter
+
+            let ribbons: [(freq: Double, speed: Double, phase: Double, ampScale: Double, c1: Color, c2: Color, blur: CGFloat)] = [
+                (1.6, 3.2, 0.0, 1.00, Color(red: 0.18, green: 0.78, blue: 1.0), Color(red: 0.38, green: 0.42, blue: 1.0), 3.0),
+                (2.2, -2.5, 1.4, 0.80, Color(red: 0.56, green: 0.32, blue: 1.0), Color(red: 0.96, green: 0.36, blue: 0.78), 2.5),
+                (2.9, 4.1, 2.8, 0.58, Color(red: 0.30, green: 0.96, blue: 0.88), Color(red: 0.25, green: 0.65, blue: 1.0), 1.5)
             ]
 
-            for layer in layers {
-                var path = Path()
-                let steps = 36
+            for r in ribbons {
+                var fillPath = Path()
+                var topPoints: [CGPoint] = []
+                var botPoints: [CGPoint] = []
+                let steps = 48
+
                 for i in 0...steps {
-                    let normX = Double(i) / Double(steps)
-                    let x = normX * w
-                    let env = pow(sin(.pi * normX), 1.6)
-                    let wave = sin(normX * .pi * 2.0 * layer.freq + t * layer.speed + layer.phase)
-                    let harmonic = 0.35 * sin(normX * .pi * 4.0 * layer.freq - t * layer.speed * 0.7)
-                    let y = midY + (wave + harmonic) * (size.height * 0.38) * max(0.24, amp) * layer.scale * env
-                    if i == 0 {
-                        path.move(to: CGPoint(x: x, y: y))
-                    } else {
-                        path.addLine(to: CGPoint(x: x, y: y))
-                    }
+                    let u = Double(i) / Double(steps)
+                    let x = u * w
+                    let window = pow(sin(.pi * u), 2.1)
+                    let primary = sin(u * .pi * 2.0 * r.freq + t * r.speed + r.phase)
+                    let secondary = 0.4 * cos(u * .pi * 3.5 * r.freq - t * r.speed * 0.65)
+                    let spread = (size.height * 0.44) * amp * r.ampScale * window * (0.52 + 0.48 * abs(primary + secondary * 0.5))
+                    let shiftY = (primary * 0.55 + secondary * 0.25) * (size.height * 0.16) * amp * window
+                    topPoints.append(CGPoint(x: x, y: midY + shiftY - spread))
+                    botPoints.append(CGPoint(x: x, y: midY + shiftY + spread))
                 }
+
+                if let first = topPoints.first {
+                    fillPath.move(to: first)
+                    for pt in topPoints.dropFirst() { fillPath.addLine(to: pt) }
+                    for pt in botPoints.reversed() { fillPath.addLine(to: pt) }
+                    fillPath.closeSubpath()
+                }
+
                 let grad = GraphicsContext.Shading.linearGradient(
-                    Gradient(colors: layer.colors),
+                    Gradient(colors: [r.c1.opacity(0.65), r.c2.opacity(0.65)]),
                     startPoint: CGPoint(x: 0, y: midY),
                     endPoint: CGPoint(x: w, y: midY)
                 )
-                ctx.stroke(path, with: grad, style: StrokeStyle(lineWidth: layer.width, lineCap: .round, lineJoin: .round))
+
+                ctx.drawLayer { layer in
+                    layer.addFilter(.blur(radius: r.blur))
+                    layer.fill(fillPath, with: grad)
+                }
+
+                // Crisp luminous silk crest line
+                var crest = Path()
+                for (idx, pt) in topPoints.enumerated() {
+                    let centerPt = CGPoint(x: pt.x, y: (pt.y + botPoints[idx].y) / 2)
+                    if idx == 0 { crest.move(to: centerPt) } else { crest.addLine(to: centerPt) }
+                }
+                ctx.stroke(crest, with: .color(.white.opacity(0.35 + amp * 0.35)), lineWidth: 0.9)
             }
         }
     }
 
-    private func auroraRibbon(t: Double, amp: Double) -> some View {
+    /// 2. Apple Intelligence style soft breathing iridescent horizon glow
+    private func appleAuroraGlow(t: Double, amp: Double) -> some View {
         Canvas { ctx, size in
-            let rect = CGRect(x: 2, y: 3, width: size.width - 4, height: size.height - 6)
-            let pill = Path(roundedRect: rect, cornerRadius: rect.height / 2)
-            let shift = (t * 0.45).truncatingRemainder(dividingBy: 1.0)
-            let colors: [Color] = [
-                Color(hue: shift, saturation: 0.85, brightness: 1.0),
-                Color(hue: (shift + 0.25).truncatingRemainder(dividingBy: 1.0), saturation: 0.9, brightness: 1.0),
-                Color(hue: (shift + 0.55).truncatingRemainder(dividingBy: 1.0), saturation: 0.85, brightness: 1.0),
-                Color(hue: (shift + 0.80).truncatingRemainder(dividingBy: 1.0), saturation: 0.9, brightness: 1.0)
+            let w = size.width
+            let h = size.height
+            ctx.blendMode = .plusLighter
+
+            let blobs: [(xBase: Double, speed: Double, phase: Double, color: Color)] = [
+                (0.24, 1.3, 0.0, Color(red: 0.20, green: 0.76, blue: 1.0)),
+                (0.50, -1.7, 1.2, Color(red: 0.58, green: 0.36, blue: 1.0)),
+                (0.76, 1.5, 2.5, Color(red: 0.98, green: 0.42, blue: 0.72)),
+                (0.42, 2.1, 4.1, Color(red: 0.25, green: 0.95, blue: 0.85))
             ]
-            let grad = GraphicsContext.Shading.linearGradient(
-                Gradient(colors: colors),
-                startPoint: CGPoint(x: 0, y: 0),
-                endPoint: CGPoint(x: size.width, y: size.height)
-            )
-            ctx.drawLayer { layerCtx in
-                layerCtx.addFilter(.blur(radius: 3 + amp * 3))
-                layerCtx.stroke(pill, with: grad, lineWidth: 2.4 + amp * 2.5)
-            }
-            ctx.stroke(pill, with: grad, lineWidth: 1.5 + amp * 1.1)
 
-            let barW = max(12, (size.width - 18) * (0.35 + amp * 0.65))
-            let barRect = CGRect(x: (size.width - barW) / 2, y: size.height / 2 - 1.8, width: barW, height: 3.6)
-            ctx.fill(Path(roundedRect: barRect, cornerRadius: 1.8), with: grad)
+            for b in blobs {
+                let cx = w * (b.xBase + 0.16 * sin(t * b.speed + b.phase))
+                let cy = h * (0.55 + 0.12 * cos(t * b.speed * 1.2 + b.phase))
+                let rx = w * (0.20 + amp * 0.14)
+                let ry = h * (0.36 + amp * 0.28)
+                let rect = CGRect(x: cx - rx, y: cy - ry, width: rx * 2, height: ry * 2)
+                ctx.drawLayer { layer in
+                    layer.addFilter(.blur(radius: 7))
+                    layer.fill(Path(ellipseIn: rect), with: .color(b.color.opacity(0.52 + amp * 0.35)))
+                }
+            }
+
+            // Fine glowing glass horizon thread
+            let threadY = h * 0.54
+            var line = Path()
+            line.move(to: CGPoint(x: w * 0.08, y: threadY))
+            line.addLine(to: CGPoint(x: w * 0.92, y: threadY))
+            let lineGrad = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [
+                    .clear,
+                    Color(red: 0.45, green: 0.85, blue: 1.0).opacity(0.85),
+                    Color.white.opacity(0.95),
+                    Color(red: 0.95, green: 0.55, blue: 0.92).opacity(0.85),
+                    .clear
+                ]),
+                startPoint: CGPoint(x: w * 0.08, y: threadY),
+                endPoint: CGPoint(x: w * 0.92, y: threadY)
+            )
+            ctx.stroke(line, with: lineGrad, style: StrokeStyle(lineWidth: 1.4 + amp * 1.2, lineCap: .round))
         }
     }
 
-    private func spectrumCanvas(t: Double, amp: Double) -> some View {
+    /// 3. Ultra-fine iOS Dynamic Island Voice Memos spectrum
+    private func iosSpectrum(t: Double, amp: Double) -> some View {
         Canvas { ctx, size in
-            let count = size.width < 68 ? 9 : 13
-            let spacing: CGFloat = 2.5
-            let barW = max(2.0, min(3.2, (size.width - CGFloat(count - 1) * spacing) / CGFloat(count)))
+            let count = size.width < 110 ? 15 : 21
+            let spacing: CGFloat = 3.0
+            let barW: CGFloat = 2.4
             let totalW = CGFloat(count) * barW + CGFloat(count - 1) * spacing
             let startX = (size.width - totalW) / 2
             let mid = Double(count - 1) / 2.0
 
             for i in 0..<count {
-                let normDist = abs(Double(i) - mid) / max(mid, 1.0)
-                let env = max(0.24, cos(normDist * .pi * 0.48))
-                let rawVal: Double
+                let norm = abs(Double(i) - mid) / max(mid, 1.0)
+                let bell = pow(cos(norm * .pi * 0.48), 1.35)
+                let val: Double
                 if isDemo || isTranscribing {
-                    rawVal = (0.28 + 0.72 * abs(sin(t * 5.2 + Double(i) * 0.6))) * amp * env
+                    let wave = 0.5 + 0.5 * sin(t * 5.8 - Double(i) * 0.48)
+                    let harmonic = 0.5 + 0.5 * cos(t * 3.4 + Double(i) * 0.82)
+                    val = (0.16 + 0.84 * (wave * 0.6 + harmonic * 0.4) * amp) * bell
                 } else {
-                    let idx = min(bars.count - 1, i * max(1, bars.count / max(1, count)))
+                    let idx = min(bars.count - 1, i * bars.count / count)
                     let stored = bars.isEmpty ? amp : bars[idx]
-                    let micro = 0.08 * sin(t * 7.0 + Double(i) * 0.9)
-                    rawVal = min(1.0, max(0.16, (stored + micro) * env))
+                    let micro = 0.07 * sin(t * 8.0 + Double(i) * 0.75)
+                    val = min(1.0, max(0.12, (stored + micro) * bell))
                 }
-                let h = max(3.5, CGFloat(rawVal) * (size.height - 3))
+
+                let h = max(3.0, CGFloat(val) * (size.height - 2))
                 let x = startX + CGFloat(i) * (barW + spacing)
                 let y = (size.height - h) / 2
                 let rect = CGRect(x: x, y: y, width: barW, height: h)
-                let color: Color = rawVal > 0.68
-                    ? Color(red: 0.98, green: 0.46, blue: 0.62)
-                    : (rawVal > 0.42 ? Color(red: 0.54, green: 0.56, blue: 1.0) : Color.cyan)
-                ctx.fill(Path(roundedRect: rect, cornerRadius: barW / 2), with: .color(color.opacity(0.92)))
+                let path = Path(roundedRect: rect, cornerRadius: barW / 2)
+
+                let grad = GraphicsContext.Shading.linearGradient(
+                    Gradient(colors: [
+                        Color(red: 0.45, green: 0.78, blue: 1.0).opacity(0.85),
+                        Color.white.opacity(0.98),
+                        Color(red: 0.65, green: 0.52, blue: 1.0).opacity(0.85)
+                    ]),
+                    startPoint: CGPoint(x: x, y: y),
+                    endPoint: CGPoint(x: x, y: y + h)
+                )
+                ctx.fill(path, with: grad)
             }
         }
     }
 
-    private func pulseCanvas(t: Double, amp: Double) -> some View {
+    /// 4. Luminous breathing core + soft horizontal energy ripples
+    private func liquidPulse(t: Double, amp: Double) -> some View {
         Canvas { ctx, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let maxR = min(size.width, size.height) * 0.48
+            ctx.blendMode = .plusLighter
 
-            for ring in 0..<3 {
-                let phase = (t * 1.15 + Double(ring) / 3.0).truncatingRemainder(dividingBy: 1.0)
-                let r = maxR * (0.28 + phase * (0.55 + amp * 0.35))
-                let alpha = (1.0 - phase) * (0.35 + amp * 0.45)
-                let ringRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
-                ctx.stroke(Path(ellipseIn: ringRect), with: .color(Color.cyan.opacity(alpha)), lineWidth: 1.4)
+            // Soft horizontal halo
+            let haloW = size.width * (0.34 + amp * 0.46)
+            let haloH = size.height * (0.55 + amp * 0.40)
+            let haloRect = CGRect(x: center.x - haloW / 2, y: center.y - haloH / 2, width: haloW, height: haloH)
+            ctx.drawLayer { layer in
+                layer.addFilter(.blur(radius: 6))
+                layer.fill(
+                    Path(ellipseIn: haloRect),
+                    with: .color(Color(red: 0.32, green: 0.62, blue: 1.0).opacity(0.35 + amp * 0.35))
+                )
             }
 
-            let coreR = max(3.8, maxR * (0.28 + amp * 0.24))
-            let coreRect = CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2)
+            // Expanding soft elliptical rings
+            for ring in 0..<3 {
+                let phase = (t * 0.95 + Double(ring) / 3.0).truncatingRemainder(dividingBy: 1.0)
+                let rx = size.width * (0.08 + phase * (0.30 + amp * 0.14))
+                let ry = size.height * (0.16 + phase * (0.28 + amp * 0.12))
+                let alpha = pow(1.0 - phase, 1.5) * (0.30 + amp * 0.45)
+                let rect = CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
+                ctx.stroke(
+                    Path(ellipseIn: rect),
+                    with: .color(Color(red: 0.55, green: 0.85, blue: 1.0).opacity(alpha)),
+                    lineWidth: 1.2
+                )
+            }
+
+            // White-hot glowing center pearl
+            let r = 3.5 + amp * 3.8
+            let coreRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
             let grad = GraphicsContext.Shading.radialGradient(
-                Gradient(colors: [Color.white, Color.cyan, Color.indigo]),
+                Gradient(colors: [.white, Color(red: 0.45, green: 0.85, blue: 1.0), Color(red: 0.45, green: 0.35, blue: 1.0).opacity(0.0)]),
                 center: center,
                 startRadius: 0,
-                endRadius: coreR * 1.2
+                endRadius: r * 1.4
             )
             ctx.fill(Path(ellipseIn: coreRect), with: grad)
-
-            let wings = size.width < 68 ? 2 : 3
-            for side in [-1.0, 1.0] {
-                for idx in 1...wings {
-                    let dx = side * (coreR + Double(idx) * 8.5)
-                    let wave = 0.5 + 0.5 * sin(t * 5.0 - Double(idx) * 0.7)
-                    let dotR = max(1.3, 2.2 * (0.4 + amp * 0.6) * wave)
-                    let pt = CGRect(x: center.x + dx - dotR, y: center.y - dotR, width: dotR * 2, height: dotR * 2)
-                    ctx.fill(Path(ellipseIn: pt), with: .color(Color.cyan.opacity(0.35 + amp * 0.45)))
-                }
-            }
         }
     }
 
-    private func dotsCanvas(t: Double, amp: Double) -> some View {
+    /// 5. Dictator-inspired silky traveling comet / sweep wave
+    private func luminousSweep(t: Double, amp: Double) -> some View {
         Canvas { ctx, size in
-            let count = size.width < 68 ? 5 : 7
-            let spacing: CGFloat = size.width < 68 ? 8.5 : 10.0
-            let totalW = CGFloat(count - 1) * spacing
-            let startX = (size.width - totalW) / 2
+            let w = size.width
             let midY = size.height / 2
+            ctx.blendMode = .plusLighter
 
-            for i in 0..<count {
-                let wave = sin(t * 5.6 - Double(i) * 0.62)
-                let offsetY = wave * (size.height * 0.28) * max(0.28, amp)
-                let radius: CGFloat = 2.4 + CGFloat(max(0, wave)) * CGFloat(amp) * 1.3
-                let cx = startX + CGFloat(i) * spacing
-                let cy = midY + offsetY
-                let rect = CGRect(x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2)
-                let hue = 0.54 + Double(i) * 0.04
-                ctx.fill(Path(ellipseIn: rect), with: .color(Color(hue: hue, saturation: 0.75, brightness: 1.0)))
+            // Subtle base track
+            var track = Path()
+            track.move(to: CGPoint(x: w * 0.08, y: midY))
+            track.addLine(to: CGPoint(x: w * 0.92, y: midY))
+            ctx.stroke(track, with: .color(.white.opacity(0.12)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+
+            // Smooth ping-pong light comet
+            let pos = 0.5 + 0.38 * sin(t * 2.8)
+            let cx = w * pos
+            let glowW = w * (0.22 + amp * 0.24)
+            let glowH = max(5.0, size.height * (0.30 + amp * 0.36))
+            let glowRect = CGRect(x: cx - glowW / 2, y: midY - glowH / 2, width: glowW, height: glowH)
+
+            ctx.drawLayer { layer in
+                layer.addFilter(.blur(radius: 5))
+                layer.fill(
+                    Path(ellipseIn: glowRect),
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.25, green: 0.82, blue: 1.0).opacity(0.85),
+                            Color(red: 0.60, green: 0.45, blue: 1.0).opacity(0.85)
+                        ]),
+                        startPoint: CGPoint(x: glowRect.minX, y: midY),
+                        endPoint: CGPoint(x: glowRect.maxX, y: midY)
+                    )
+                )
             }
+
+            // Crisp bright comet core
+            let coreW = glowW * 0.48
+            let coreRect = CGRect(x: cx - coreW / 2, y: midY - 1.8, width: coreW, height: 3.6)
+            ctx.fill(Path(roundedRect: coreRect, cornerRadius: 1.8), with: .color(.white.opacity(0.95)))
         }
     }
 }
@@ -245,10 +329,8 @@ private struct RecordingHUDContentView: View {
             case .hidden:
                 EmptyView()
             default:
-                if viewModel.position == .notch && viewModel.hasPhysicalNotch {
-                    notchWingsBar
-                } else if viewModel.position == .notch {
-                    compactTopNotchlessBar
+                if viewModel.position == .notch {
+                    notchDownwardDrop
                 } else {
                     floatingCapsuleBar
                 }
@@ -257,183 +339,48 @@ private struct RecordingHUDContentView: View {
         .fixedSize()
     }
 
-    /// Expands subtly to the left & right of the physical MacBook Pro notch at the exact notch height
-    private var notchWingsBar: some View {
-        let h = max(30, viewModel.notchHeight)
-        let wingW: CGFloat = 48
+    /// Grows cleanly DOWNWARD at the EXACT width of the MacBook notch (zero extra horizontal bulk!)
+    private var notchDownwardDrop: some View {
+        let topPad: CGFloat = viewModel.hasPhysicalNotch ? viewModel.notchHeight : 6
+        let targetWidth: CGFloat = viewModel.hasPhysicalNotch ? max(180, viewModel.notchWidth) : 196
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: 0,
-            bottomLeadingRadius: 11,
-            bottomTrailingRadius: 11,
+            bottomLeadingRadius: 15,
+            bottomTrailingRadius: 15,
             topTrailingRadius: 0,
             style: .continuous
         )
 
-        return HStack(spacing: 0) {
-            // Left wing
-            HStack(spacing: 4) {
-                notchLeftContent
-            }
-            .frame(width: wingW, height: h)
-            .padding(.leading, 6)
-
-            // Physical camera notch area (black seamless bridge)
-            Color.clear
-                .frame(width: viewModel.notchWidth, height: h)
-
-            // Right wing
-            HStack(spacing: 4) {
-                notchRightContent
-            }
-            .frame(width: wingW, height: h)
-            .padding(.trailing, 6)
+        return VStack(spacing: 0) {
+            Color.clear.frame(height: topPad)
+            notchLipContent
+                .frame(width: targetWidth - 20, height: 24)
+                .padding(.horizontal, 10)
+                .padding(.top, 1)
+                .padding(.bottom, 6)
         }
+        .frame(width: targetWidth)
         .background(Color.black, in: shape)
         .overlay(
             shape.strokeBorder(
                 LinearGradient(
-                    colors: [Color.white.opacity(0.0), Color.white.opacity(0.12)],
+                    colors: [Color.white.opacity(0.0), Color.white.opacity(0.14)],
                     startPoint: .top,
                     endPoint: .bottom
                 ),
                 lineWidth: 0.6
             )
         )
+        .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 10)
     }
 
     @ViewBuilder
-    private var notchLeftContent: some View {
-        switch viewModel.state {
-        case .recording:
-            Circle()
-                .fill(Color.red)
-                .frame(width: 5, height: 5)
-                .shadow(color: .red.opacity(0.85), radius: 3)
-            VoiceAnimationView(
-                style: viewModel.style,
-                level: viewModel.level,
-                bars: viewModel.bars,
-                isTranscribing: false,
-                isDemo: false
-            )
-            .frame(width: 34, height: 15)
-
-        case .transcribing:
-            VoiceAnimationView(
-                style: viewModel.style,
-                level: 0.4,
-                bars: viewModel.bars,
-                isTranscribing: true,
-                isDemo: false
-            )
-            .frame(width: 38, height: 14)
-
-        case .pasted:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(Color.green)
-
-        case .copied:
-            Image(systemName: "doc.on.clipboard.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.blue)
-
-        case .cancelled:
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.secondary)
-
-        case .error:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.orange)
-
-        case .hidden:
-            EmptyView()
-        }
-    }
-
-    @ViewBuilder
-    private var notchRightContent: some View {
+    private var notchLipContent: some View {
         switch viewModel.state {
         case .recording(_, let duration, _):
-            Text(formatDuration(duration))
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.85))
-
-        case .transcribing:
-            Text("…")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.85))
-
-        case .pasted:
-            Text("Готово")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.9))
-
-        case .copied:
-            Text("Буфер")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.9))
-
-        case .cancelled:
-            Text("Отмена")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.75))
-
-        case .error:
-            Text("Ошибка")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(Color.orange)
-
-        case .hidden:
-            EmptyView()
-        }
-    }
-
-    /// Compact slim top island for displays without a physical notch
-    private var compactTopNotchlessBar: some View {
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: 0,
-            bottomLeadingRadius: 12,
-            bottomTrailingRadius: 12,
-            topTrailingRadius: 0,
-            style: .continuous
-        )
-        return compactInlineContent
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .background(Color.black, in: shape)
-            .overlay(shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6))
-    }
-
-    /// Sleek compact floating capsule for "Сверху" and "Снизу"
-    private var floatingCapsuleBar: some View {
-        compactInlineContent
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7)
-            .background(
-                Capsule()
-                    .fill(Color(nsColor: NSColor(calibratedWhite: 0.08, alpha: 0.92)))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
-                    .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-            )
-            .padding(8)
-    }
-
-    @ViewBuilder
-    private var compactInlineContent: some View {
-        switch viewModel.state {
-        case .hidden:
-            EmptyView()
-
-        case .recording(_, let duration, _):
-            HStack(spacing: 9) {
-                Circle()
-                    .fill(Color.red)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: .red.opacity(0.85), radius: 4)
-
+            HStack(spacing: 8) {
                 VoiceAnimationView(
                     style: viewModel.style,
                     level: viewModel.level,
@@ -441,19 +388,11 @@ private struct RecordingHUDContentView: View {
                     isTranscribing: false,
                     isDemo: false
                 )
-                .frame(width: 82, height: 18)
+                .frame(maxWidth: .infinity, maxHeight: 22)
 
                 Text(formatDuration(duration))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(minWidth: 28, alignment: .trailing)
-
-                Text("Esc")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.45))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1.5)
-                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 3.5))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.62))
             }
 
         case .transcribing:
@@ -465,60 +404,160 @@ private struct RecordingHUDContentView: View {
                     isTranscribing: true,
                     isDemo: false
                 )
-                .frame(width: 52, height: 16)
+                .frame(width: 72, height: 18)
+
                 Text("Распознаю…")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
             }
 
         case .pasted(let preview):
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.green)
                 Text(preview.isEmpty ? "Вставлено" : preview)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: 210, alignment: .leading)
             }
 
         case .copied(let preview):
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Image(systemName: "doc.on.clipboard.fill")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11))
                     .foregroundStyle(Color.blue)
-                Text(preview.isEmpty ? "Скопировано" : "Скопировано: \(preview)")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white)
+                Text(preview.isEmpty ? "Скопировано" : preview)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: 220, alignment: .leading)
             }
 
         case .cancelled:
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11))
                     .foregroundStyle(Color.secondary)
                 Text("Отменено")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
             }
 
         case .error(let message):
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11))
                     .foregroundStyle(Color.orange)
                 Text(message)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .frame(maxWidth: 240, alignment: .leading)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+        case .hidden:
+            EmptyView()
+        }
+    }
+
+    /// Sleek compact floating capsule for "Сверху" and "Снизу"
+    private var floatingCapsuleBar: some View {
+        Group {
+            switch viewModel.state {
+            case .hidden:
+                EmptyView()
+
+            case .recording(_, let duration, _):
+                HStack(spacing: 10) {
+                    VoiceAnimationView(
+                        style: viewModel.style,
+                        level: viewModel.level,
+                        bars: viewModel.bars,
+                        isTranscribing: false,
+                        isDemo: false
+                    )
+                    .frame(width: 116, height: 22)
+
+                    Text(formatDuration(duration))
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.70))
+                }
+
+            case .transcribing:
+                HStack(spacing: 8) {
+                    VoiceAnimationView(
+                        style: viewModel.style,
+                        level: 0.4,
+                        bars: viewModel.bars,
+                        isTranscribing: true,
+                        isDemo: false
+                    )
+                    .frame(width: 68, height: 18)
+                    Text("Распознаю…")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+
+            case .pasted(let preview):
+                HStack(spacing: 7) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.green)
+                    Text(preview.isEmpty ? "Вставлено" : preview)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 210, alignment: .leading)
+                }
+
+            case .copied(let preview):
+                HStack(spacing: 7) {
+                    Image(systemName: "doc.on.clipboard.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.blue)
+                    Text(preview.isEmpty ? "Скопировано" : "Скопировано: \(preview)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 220, alignment: .leading)
+                }
+
+            case .cancelled:
+                HStack(spacing: 6) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.secondary)
+                    Text("Отменено")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+
+            case .error(let message):
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.orange)
+                    Text(message)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .frame(maxWidth: 240, alignment: .leading)
+                }
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(
+            Capsule()
+                .fill(Color.black.opacity(0.92))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+                .shadow(color: .black.opacity(0.38), radius: 12, y: 5)
+        )
+        .padding(8)
     }
 
     private func formatDuration(_ sec: Double) -> String {
@@ -548,7 +587,7 @@ final class RecordingHUDPanel {
         let content = RecordingHUDContentView(viewModel: viewModel)
         let hosting = NSHostingView(rootView: content)
         let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 38),
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 66),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
