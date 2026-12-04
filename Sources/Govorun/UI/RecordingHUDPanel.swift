@@ -257,36 +257,36 @@ private struct RecordingHUDContentView: View {
         .fixedSize()
     }
 
-    /// Expands HORIZONTALLY to the left & right of the physical MacBook Pro notch at the EXACT notch height!
+    /// Expands subtly to the left & right of the physical MacBook Pro notch at the exact notch height
     private var notchWingsBar: some View {
         let h = max(30, viewModel.notchHeight)
-        let wingW: CGFloat = 78
+        let wingW: CGFloat = 48
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: 0,
-            bottomLeadingRadius: 12,
-            bottomTrailingRadius: 12,
+            bottomLeadingRadius: 11,
+            bottomTrailingRadius: 11,
             topTrailingRadius: 0,
             style: .continuous
         )
 
         return HStack(spacing: 0) {
             // Left wing
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 notchLeftContent
             }
             .frame(width: wingW, height: h)
-            .padding(.leading, 8)
+            .padding(.leading, 6)
 
             // Physical camera notch area (black seamless bridge)
             Color.clear
                 .frame(width: viewModel.notchWidth, height: h)
 
             // Right wing
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 notchRightContent
             }
             .frame(width: wingW, height: h)
-            .padding(.trailing, 8)
+            .padding(.trailing, 6)
         }
         .background(Color.black, in: shape)
         .overlay(
@@ -307,7 +307,7 @@ private struct RecordingHUDContentView: View {
         case .recording:
             Circle()
                 .fill(Color.red)
-                .frame(width: 6, height: 6)
+                .frame(width: 5, height: 5)
                 .shadow(color: .red.opacity(0.85), radius: 3)
             VoiceAnimationView(
                 style: viewModel.style,
@@ -316,7 +316,7 @@ private struct RecordingHUDContentView: View {
                 isTranscribing: false,
                 isDemo: false
             )
-            .frame(width: 56, height: 18)
+            .frame(width: 34, height: 15)
 
         case .transcribing:
             VoiceAnimationView(
@@ -326,26 +326,26 @@ private struct RecordingHUDContentView: View {
                 isTranscribing: true,
                 isDemo: false
             )
-            .frame(width: 58, height: 16)
+            .frame(width: 38, height: 14)
 
         case .pasted:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 13))
+                .font(.system(size: 12))
                 .foregroundStyle(Color.green)
 
         case .copied:
             Image(systemName: "doc.on.clipboard.fill")
-                .font(.system(size: 12))
+                .font(.system(size: 11))
                 .foregroundStyle(Color.blue)
 
         case .cancelled:
             Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 12))
+                .font(.system(size: 11))
                 .foregroundStyle(Color.secondary)
 
         case .error:
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 12))
+                .font(.system(size: 11))
                 .foregroundStyle(Color.orange)
 
         case .hidden:
@@ -358,38 +358,32 @@ private struct RecordingHUDContentView: View {
         switch viewModel.state {
         case .recording(_, let duration, _):
             Text(formatDuration(duration))
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.85))
-            Text("Esc")
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.white.opacity(0.42))
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1.5)
-                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 3))
 
         case .transcribing:
-            Text("Думаю…")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.88))
+            Text("…")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
 
         case .pasted:
-            Text("Вставлено")
-                .font(.system(size: 11, weight: .medium))
+            Text("Готово")
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white.opacity(0.9))
 
         case .copied:
-            Text("Скопиров.")
-                .font(.system(size: 11, weight: .medium))
+            Text("Буфер")
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white.opacity(0.9))
 
         case .cancelled:
-            Text("Отменено")
-                .font(.system(size: 11, weight: .medium))
+            Text("Отмена")
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white.opacity(0.75))
 
         case .error:
             Text("Ошибка")
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(Color.orange)
 
         case .hidden:

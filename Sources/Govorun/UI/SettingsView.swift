@@ -510,12 +510,13 @@ struct SettingsView: View {
                     .padding(8)
                 }
 
-                GroupBox("Вставка текста") {
+                GroupBox("Вставка текста и меню") {
                     VStack(alignment: .leading, spacing: 10) {
                         Toggle("Только копировать в буфер обмена (не нажимать ⌘V автоматически)", isOn: $store.settings.copyOnly)
                         Toggle("Возвращать прежнее содержимое буфера обмена после вставки", isOn: $store.settings.restoreClipboard)
                             .disabled(store.settings.copyOnly)
                         Toggle("Добавлять пробел в конце вставленного текста", isOn: $store.settings.appendTrailingSpace)
+                        Toggle("Показывать последние диктовки в выпадающем меню строки состояния", isOn: $store.settings.showHistoryInMenuBar)
                     }
                     .padding(8)
                 }

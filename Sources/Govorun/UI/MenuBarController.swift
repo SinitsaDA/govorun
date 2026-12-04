@@ -110,21 +110,23 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         langParent.submenu = langMenu
         menu.addItem(langParent)
 
-        // Recent history
-        let recent = Array(controller.settingsStore.history.prefix(8))
-        if !recent.isEmpty {
-            menu.addItem(.separator())
-            let header = NSMenuItem(title: "Последние диктовки (нажмите, чтобы скопировать)", action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
+        // Recent history (optional)
+        if cfg.showHistoryInMenuBar {
+            let recent = Array(controller.settingsStore.history.prefix(8))
+            if !recent.isEmpty {
+                menu.addItem(.separator())
+                let header = NSMenuItem(title: "Последние диктовки (нажмите, чтобы скопировать)", action: nil, keyEquivalent: "")
+                header.isEnabled = false
+                menu.addItem(header)
 
-            for record in recent {
-                let singleLine = record.text.replacingOccurrences(of: "\n", with: " ")
-                let clipped = singleLine.count > 56 ? String(singleLine.prefix(56)) + "…" : singleLine
-                let item = NSMenuItem(title: clipped, action: #selector(copyHistoryItem(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = record.text
-                menu.addItem(item)
+                for record in recent {
+                    let singleLine = record.text.replacingOccurrences(of: "\n", with: " ")
+                    let clipped = singleLine.count > 56 ? String(singleLine.prefix(56)) + "…" : singleLine
+                    let item = NSMenuItem(title: clipped, action: #selector(copyHistoryItem(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = record.text
+                    menu.addItem(item)
+                }
             }
         }
 
