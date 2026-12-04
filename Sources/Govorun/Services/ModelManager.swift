@@ -1,4 +1,5 @@
 import CTinyASR
+import CryptoKit
 import Foundation
 
 struct RemoteTinyASRModel: Identifiable, Codable, Equatable {
@@ -87,6 +88,10 @@ private struct LocalModelsManifest: Codable {
 
 enum ModelManagerError: LocalizedError {
     case invalidResponse
+    case untrustedDownloadURL
+    case invalidModelIdentifier
+    case fileTooLarge
+    case integrityCheckFailed
     case decompressionFailed
     case incompatibleModel(String)
 
@@ -94,6 +99,14 @@ enum ModelManagerError: LocalizedError {
         switch self {
         case .invalidResponse:
             return "Не удалось получить список моделей с GitHub (dkaraush/tinyasr)."
+        case .untrustedDownloadURL:
+            return "Заблокирована загрузка с недоверенного адреса (разрешены только HTTPS-хосты GitHub)."
+        case .invalidModelIdentifier:
+            return "Некорректное имя файла модели."
+        case .fileTooLarge:
+            return "Размер файла модели превышает допустимый предел безопасности."
+        case .integrityCheckFailed:
+            return "Проверка целостности (SHA) скачанного файла не пройдена — загрузка отменена."
         case .decompressionFailed:
             return "Не удалось распаковать архив модели (.gz)."
         case .incompatibleModel(let reason):
@@ -120,15 +133,67 @@ final class ModelManager: ObservableObject {
     private let manifestURL: URL
     private(set) var buildInfo: TinyASRBuildInfo?
 
+    private nonisolated static let allowedDownloadHosts: Set<String> = [
+        "raw.githubusercontent.com",
+        "github.com",
+        "objects.githubusercontent.com"
+    ]
+    private nonisolated static let maxDownloadBytes: Int64 = 150 * 1024 * 1024  // 150 MB cap for compressed archive
+    private nonisolated static let maxUnpackedBytes: Int64 = 220 * 1024 * 1024  // 220 MB cap against gzip bombs
+
     init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        self.modelsDirectory = base.appendingPathComponent("Govorun/Models", isDirectory: true)
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appDir = base.appendingPathComponent("Govorun", isDirectory: true)
+        self.modelsDirectory = appDir.appendingPathComponent("Models", isDirectory: true)
         self.manifestURL = modelsDirectory.appendingPathComponent("manifest.json")
-        try? FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+
+        try? fm.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appDir.path)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: modelsDirectory.path)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: manifestURL.path)
 
         self.buildInfo = Self.loadBuildInfo()
         loadManifest()
         syncBundledDefaults()
+    }
+
+    // MARK: - Validation Helpers
+
+    nonisolated static func isAllowedDownloadURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              allowedDownloadHosts.contains(host) else {
+            return false
+        }
+        return true
+    }
+
+    nonisolated static func isValidModelID(_ id: String) -> Bool {
+        guard !id.isEmpty, id.count <= 48 else { return false }
+        let pattern = "^[a-z0-9][a-z0-9_-]*$"
+        return id.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    nonisolated static func isValidShaHex(_ sha: String) -> Bool {
+        guard sha.count == 40 else { return false }
+        return sha.range(of: "^[0-9a-fA-F]{40}$", options: .regularExpression) != nil
+    }
+
+    private func safePathInsideModelsDirectory(fileName: String) -> URL? {
+        guard !fileName.isEmpty,
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains("..") else {
+            return nil
+        }
+        let rootResolved = modelsDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let candidate = rootResolved.appendingPathComponent(fileName).standardizedFileURL
+        let rootPrefix = rootResolved.path.hasSuffix("/") ? rootResolved.path : rootResolved.path + "/"
+        guard candidate.path.hasPrefix(rootPrefix) else {
+            return nil
+        }
+        return candidate
     }
 
     private static func loadBuildInfo() -> TinyASRBuildInfo? {
@@ -145,7 +210,7 @@ final class ModelManager: ObservableObject {
               let manifest = try? JSONDecoder().decode(LocalModelsManifest.self, from: data) else {
             return
         }
-        self.installedModels = manifest.models
+        self.installedModels = manifest.models.filter { Self.isValidModelID($0.key) }
         self.installedVadSha = manifest.vadSha
         self.lastCheckedAt = manifest.lastCheckedAt
     }
@@ -160,10 +225,10 @@ final class ModelManager: ObservableObject {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? enc.encode(manifest) {
             try? data.write(to: manifestURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: manifestURL.path)
         }
     }
 
-    /// Registers bundled models if they exist and aren't overridden by a downloaded copy yet.
     func syncBundledDefaults() {
         let fm = FileManager.default
         if installedModels["en-ru-uk"] == nil {
@@ -181,10 +246,10 @@ final class ModelManager: ObservableObject {
             installedVadSha = buildInfo?.bundledVadSha
         }
 
-        // Discover any extra .tzf files already placed in Application Support/TinyDictate/Models
         if let items = try? fm.contentsOfDirectory(at: modelsDirectory, includingPropertiesForKeys: nil) {
             for url in items where url.pathExtension == "tzf" {
                 let id = url.deletingPathExtension().lastPathComponent
+                guard Self.isValidModelID(id) else { continue }
                 if installedModels[id] == nil {
                     installedModels[id] = InstalledModelInfo(
                         id: id,
@@ -198,12 +263,12 @@ final class ModelManager: ObservableObject {
         }
     }
 
-    /// Resolves the best available path for a model (downloaded override first, then bundled, then dev vendor dir).
     func resolveModelFile(modelID: String) -> URL? {
+        guard Self.isValidModelID(modelID) else { return nil }
         let fm = FileManager.default
         let fileName = "\(modelID).tzf"
-        let userFile = modelsDirectory.appendingPathComponent(fileName)
-        if fm.fileExists(atPath: userFile.path) {
+        if let userFile = safePathInsideModelsDirectory(fileName: fileName),
+           fm.fileExists(atPath: userFile.path) {
             return userFile
         }
         for dir in fallbackDirectories() {
@@ -217,8 +282,8 @@ final class ModelManager: ObservableObject {
 
     func resolveVADFile() -> URL? {
         let fm = FileManager.default
-        let userFile = modelsDirectory.appendingPathComponent("silero_vad.onnx")
-        if fm.fileExists(atPath: userFile.path) {
+        if let userFile = safePathInsideModelsDirectory(fileName: "silero_vad.onnx"),
+           fm.fileExists(atPath: userFile.path) {
             return userFile
         }
         for dir in fallbackDirectories() {
@@ -236,12 +301,10 @@ final class ModelManager: ObservableObject {
             dirs.append(resURL.appendingPathComponent("Models", isDirectory: true))
             dirs.append(resURL)
         }
-        let execDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
-        dirs.append(execDir.appendingPathComponent("Models", isDirectory: true))
+        #if DEBUG
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         dirs.append(cwd.appendingPathComponent("vendor/models", isDirectory: true))
-        let homeDev = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Developer/tiny-dictate/vendor/models", isDirectory: true)
-        dirs.append(homeDev)
+        #endif
         return dirs
     }
 
@@ -269,7 +332,7 @@ final class ModelManager: ObservableObject {
 
     func shouldAutoCheck() -> Bool {
         guard let last = lastCheckedAt else { return true }
-        return Date().timeIntervalSince(last) > 60 * 60 * 24 // 24h
+        return Date().timeIntervalSince(last) > 60 * 60 * 24
     }
 
     func checkForUpdates() async {
@@ -304,30 +367,35 @@ final class ModelManager: ObservableObject {
             var foundVAD: RemoteTinyASRModel?
 
             for item in items {
-                guard let url = item.download_url else { continue }
+                guard let urlStr = item.download_url,
+                      let parsedURL = URL(string: urlStr),
+                      Self.isAllowedDownloadURL(parsedURL),
+                      Self.isValidShaHex(item.sha) else {
+                    continue
+                }
                 if item.name == "silero_vad.onnx.gz" {
                     foundVAD = RemoteTinyASRModel(
                         id: "silero_vad",
-                        fileName: item.name,
+                        fileName: "silero_vad.onnx.gz",
                         unpackedName: "silero_vad.onnx",
                         sizeBytes: item.size ?? 0,
                         sha: item.sha,
-                        downloadURL: url
+                        downloadURL: urlStr
                     )
                 } else if item.name.hasSuffix(".tzf.gz") {
                     let id = String(item.name.dropLast(".tzf.gz".count))
+                    guard Self.isValidModelID(id) else { continue }
                     parsedModels.append(RemoteTinyASRModel(
                         id: id,
-                        fileName: item.name,
+                        fileName: "\(id).tzf.gz",
                         unpackedName: "\(id).tzf",
                         sizeBytes: item.size ?? 0,
                         sha: item.sha,
-                        downloadURL: url
+                        downloadURL: urlStr
                     ))
                 }
             }
 
-            // Keep en-ru-uk at the top for convenience
             parsedModels.sort { a, b in
                 if a.id == "en-ru-uk" { return true }
                 if b.id == "en-ru-uk" { return false }
@@ -364,6 +432,15 @@ final class ModelManager: ObservableObject {
 
     func downloadAndInstall(model: RemoteTinyASRModel, validateWith engine: TinyASREngine) async throws {
         guard downloadingModelID == nil else { return }
+        guard Self.isValidModelID(model.id),
+              Self.isValidShaHex(model.sha),
+              let finalURL = safePathInsideModelsDirectory(fileName: model.unpackedName) else {
+            throw ModelManagerError.invalidModelIdentifier
+        }
+        guard let url = URL(string: model.downloadURL), Self.isAllowedDownloadURL(url) else {
+            throw ModelManagerError.untrustedDownloadURL
+        }
+
         downloadingModelID = model.id
         downloadProgress = 0.05
         lastCheckError = nil
@@ -373,22 +450,29 @@ final class ModelManager: ObservableObject {
             downloadProgress = 0
         }
 
-        guard let url = URL(string: model.downloadURL) else {
-            throw ModelManagerError.invalidResponse
-        }
-
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("Govorun-dl-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tmpDir.path)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
         let gzPath = tmpDir.appendingPathComponent(model.fileName)
         let unpackedPath = tmpDir.appendingPathComponent(model.unpackedName)
 
         try await downloadFileWithProgress(from: url, to: gzPath, expectedSize: model.sizeBytes)
+        downloadProgress = 0.80
+
+        // Verify Git blob SHA-1 matches the exact hash reported by GitHub Contents API
+        let expectedSha = model.sha.lowercased()
+        let actualSha = try await Task.detached(priority: .userInitiated) {
+            try Self.computeGitBlobSHA1(for: gzPath)
+        }.value
+        guard actualSha == expectedSha else {
+            throw ModelManagerError.integrityCheckFailed
+        }
         downloadProgress = 0.85
 
         try await Task.detached(priority: .userInitiated) {
-            try Self.gunzipFile(from: gzPath, to: unpackedPath)
+            try Self.gunzipFileWithLimit(from: gzPath, to: unpackedPath, maxBytes: Self.maxUnpackedBytes)
         }.value
         downloadProgress = 0.92
 
@@ -409,12 +493,12 @@ final class ModelManager: ObservableObject {
             }
         }
 
-        let finalURL = modelsDirectory.appendingPathComponent(model.unpackedName)
         if FileManager.default.fileExists(atPath: finalURL.path) {
             _ = try FileManager.default.replaceItemAt(finalURL, withItemAt: unpackedPath)
         } else {
             try FileManager.default.moveItem(at: unpackedPath, to: finalURL)
         }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: finalURL.path)
 
         if model.id == "silero_vad" {
             installedVadSha = model.sha
@@ -429,11 +513,14 @@ final class ModelManager: ObservableObject {
         }
         saveManifest()
         downloadProgress = 1.0
-        infoBanner = "Модель «\(model.id)» установлена и проверена."
+        infoBanner = "Модель «\(model.id)» проверена (SHA OK) и установлена."
     }
 
     func removeDownloadedModel(modelID: String) {
-        let file = modelsDirectory.appendingPathComponent("\(modelID).tzf")
+        guard Self.isValidModelID(modelID),
+              let file = safePathInsideModelsDirectory(fileName: "\(modelID).tzf") else {
+            return
+        }
         try? FileManager.default.removeItem(at: file)
         installedModels.removeValue(forKey: modelID)
         syncBundledDefaults()
@@ -443,13 +530,21 @@ final class ModelManager: ObservableObject {
     private func downloadFileWithProgress(from url: URL, to destination: URL, expectedSize: Int64) async throws {
         var req = URLRequest(url: url)
         req.setValue("Govorun/1.1", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 120
         let (asyncBytes, response) = try await URLSession.shared.bytes(for: req)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw ModelManagerError.invalidResponse
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let finalURL = http.url,
+              Self.isAllowedDownloadURL(finalURL) else {
+            throw ModelManagerError.untrustedDownloadURL
+        }
+
+        if http.expectedContentLength > Self.maxDownloadBytes {
+            throw ModelManagerError.fileTooLarge
         }
 
         let total = http.expectedContentLength > 0 ? http.expectedContentLength : max(expectedSize, 1)
-        FileManager.default.createFile(atPath: destination.path, contents: nil)
+        FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let handle = try FileHandle(forWritingTo: destination)
         defer { try? handle.close() }
 
@@ -461,10 +556,13 @@ final class ModelManager: ObservableObject {
         for try await byte in asyncBytes {
             buffer.append(byte)
             received += 1
+            if received > Self.maxDownloadBytes {
+                throw ModelManagerError.fileTooLarge
+            }
             if buffer.count >= 65_536 {
                 try handle.write(contentsOf: buffer)
                 buffer.removeAll(keepingCapacity: true)
-                let p = min(0.82, Double(received) / Double(total) * 0.82)
+                let p = min(0.78, Double(received) / Double(total) * 0.78)
                 if p - lastReported >= 0.02 {
                     lastReported = p
                     self.downloadProgress = p
@@ -476,16 +574,52 @@ final class ModelManager: ObservableObject {
         }
     }
 
-    private nonisolated static func gunzipFile(from gzURL: URL, to destURL: URL) throws {
-        FileManager.default.createFile(atPath: destURL.path, contents: nil)
+    private nonisolated static func computeGitBlobSHA1(for fileURL: URL) throws -> String {
+        let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let header = Data("blob \(size)\0".utf8)
+
+        var hasher = Insecure.SHA1()
+        hasher.update(data: header)
+
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        while true {
+            let chunk = handle.readData(ofLength: 65_536)
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private nonisolated static func gunzipFileWithLimit(from gzURL: URL, to destURL: URL, maxBytes: Int64) throws {
+        FileManager.default.createFile(atPath: destURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let outHandle = try FileHandle(forWritingTo: destURL)
         defer { try? outHandle.close() }
 
+        let pipe = Pipe()
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
         proc.arguments = ["-c", gzURL.path]
-        proc.standardOutput = outHandle
+        proc.standardOutput = pipe
         try proc.run()
+
+        let readHandle = pipe.fileHandleForReading
+        var totalWritten: Int64 = 0
+        while true {
+            let chunk = readHandle.readData(ofLength: 65_536)
+            if chunk.isEmpty { break }
+            totalWritten += Int64(chunk.count)
+            if totalWritten > maxBytes {
+                proc.terminate()
+                proc.waitUntilExit()
+                throw ModelManagerError.fileTooLarge
+            }
+            try outHandle.write(contentsOf: chunk)
+        }
+
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
             throw ModelManagerError.decompressionFailed

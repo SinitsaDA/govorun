@@ -30,6 +30,12 @@ enum PermissionsManager {
         _ = AXIsProcessTrustedWithOptions(options)
     }
 
+    static func openPrivacySecuritySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     static func openMicrophoneSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
             NSWorkspace.shared.open(url)

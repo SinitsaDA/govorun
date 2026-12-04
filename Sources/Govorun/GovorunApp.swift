@@ -56,8 +56,51 @@ final class GovorunMain: NSObject, NSApplicationDelegate {
         }
 
         let forceSettings = CommandLine.arguments.contains("--settings")
-        if forceSettings || !PermissionsManager.hasMicrophoneAccess || !PermissionsManager.hasAccessibilityAccess {
+        let missingPermissions = !PermissionsManager.hasMicrophoneAccess || !PermissionsManager.hasAccessibilityAccess
+        if forceSettings || missingPermissions {
             showSettingsWindow(tab: nil)
+        }
+        if missingPermissions {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.presentPrivacyOnboardingPrompt()
+            }
+        }
+    }
+
+    @MainActor
+    private func presentPrivacyOnboardingPrompt() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.icon = NSApp.applicationIconImage
+        alert.messageText = "Разрешите работу Govorun в «Конфиденциальности»"
+        alert.informativeText = """
+        Для работы локальной диктовки и автоматической вставки текста перейдите в «Системные настройки → Конфиденциальность и безопасность» и включите Govorun в разделах:
+
+        • Микрофон — для записи голоса локально на Mac
+        • Универсальный доступ (Accessibility) — для горячей клавиши и авто-вставки
+
+        Если macOS предупреждает о неподписанном файле при первом запуске, в этом же разделе внизу находится кнопка «Всё равно открыть».
+        """
+        alert.addButton(withTitle: "Открыть Конфиденциальность")
+        alert.addButton(withTitle: "Позже")
+
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = settingsWindow {
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertFirstButtonReturn {
+                    if !PermissionsManager.hasAccessibilityAccess {
+                        PermissionsManager.requestAccessibilityPrompt()
+                        PermissionsManager.openAccessibilitySettings()
+                    } else {
+                        PermissionsManager.openPrivacySecuritySettings()
+                    }
+                }
+            }
+        } else {
+            let response = alert.runModal()
+            if response == .alertFirstButtonReturn {
+                PermissionsManager.openPrivacySecuritySettings()
+            }
         }
     }
 

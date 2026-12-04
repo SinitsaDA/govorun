@@ -42,6 +42,10 @@ struct TextInserter {
 
         pb.clearContents()
         pb.setString(text, forType: .string)
+        if restoreClipboard {
+            // Signal clipboard history managers not to archive this transient swap
+            pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        }
         let ourChangeCount = pb.changeCount
 
         // Short settle delay so the pasteboard server & target app observe the new clipboard before Cmd+V

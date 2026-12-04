@@ -132,7 +132,7 @@ final class TinyASREngine: @unchecked Sendable {
         let fm = FileManager.default
         var candidates: [URL] = []
 
-        // Prefer downloaded/updated models in Application Support first!
+        // Prefer downloaded/updated models in Application Support first, then bundled app resources
         if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             candidates.append(appSupport.appendingPathComponent("Govorun/Models", isDirectory: true))
         }
@@ -140,12 +140,10 @@ final class TinyASREngine: @unchecked Sendable {
             candidates.append(resURL.appendingPathComponent("Models", isDirectory: true))
             candidates.append(resURL)
         }
-        let execDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
-        candidates.append(execDir.appendingPathComponent("Models", isDirectory: true))
+        #if DEBUG
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
         candidates.append(cwd.appendingPathComponent("vendor/models", isDirectory: true))
-        let homeDev = fm.homeDirectoryForCurrentUser.appendingPathComponent("Developer/tiny-dictate/vendor/models", isDirectory: true)
-        candidates.append(homeDev)
+        #endif
 
         let asrName = "\(modelID).tzf"
         var foundASR: URL?

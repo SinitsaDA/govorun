@@ -251,6 +251,7 @@ final class SettingsStore: ObservableObject {
         self.historyURL = appSupportDir.appendingPathComponent("history.json")
 
         try? fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupportDir.path)
 
         // One-time migration from earlier TinyDictate directory if present
         let legacyDir = base.appendingPathComponent("TinyDictate", isDirectory: true)
@@ -262,6 +263,8 @@ final class SettingsStore: ObservableObject {
            fm.fileExists(atPath: legacyDir.appendingPathComponent("history.json").path) {
             try? fm.copyItem(at: legacyDir.appendingPathComponent("history.json"), to: historyURL)
         }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyURL.path)
 
         if let data = try? Data(contentsOf: settingsURL),
            let decoded = try? JSONDecoder().decode(StoredSettings.self, from: data) {
@@ -292,6 +295,7 @@ final class SettingsStore: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(settings) {
             try? data.write(to: settingsURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
         }
     }
 
@@ -300,6 +304,7 @@ final class SettingsStore: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted]
         if let data = try? encoder.encode(history) {
             try? data.write(to: historyURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyURL.path)
         }
     }
 }
