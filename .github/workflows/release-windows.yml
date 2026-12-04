@@ -133,6 +133,8 @@ jobs:
             -o "windows\dist\Govorun-$ver-x86.msi" `
             windows/installer/govorun.wxs
 
+          Remove-Item windows/dist/*.wixpdb -ErrorAction SilentlyContinue
+
       - name: Create portable ZIP archives and SHA-256 checksums
         shell: pwsh
         run: |
