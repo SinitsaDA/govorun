@@ -30,4 +30,28 @@ object TinyAsrNative {
         languages: String,
         beamWidth: Int
     ): Array<String>?
+
+    @JvmStatic
+    external fun nativeSessionStart(
+        engineHandle: Long,
+        languages: String,
+        beamWidth: Int,
+        lowCpu: Boolean
+    ): Long
+
+    @JvmStatic
+    external fun nativeSessionPush(
+        sessionHandle: Long,
+        samples: FloatArray
+    ): Array<String>?
+
+    @JvmStatic
+    external fun nativeSessionFinish(
+        sessionHandle: Long
+    ): Array<String>?
+
+    @JvmStatic
+    external fun nativeSessionCancel(
+        sessionHandle: Long
+    )
 }

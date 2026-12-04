@@ -53,6 +53,11 @@ data class AppSettings(
     val hapticFeedback: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val beamWidth: Int = 4,
+    val floatingOnlyWithKeyboard: Boolean = true,
+    val tapTextToInsert: Boolean = true,
+    val imeAutoStart: Boolean = false,
+    val imeAutoReturn: Boolean = false,
+    val floatingYFraction: Float = 0.56f,
     val replacements: List<ReplacementRule> = defaultReplacements()
 ) {
     companion object {

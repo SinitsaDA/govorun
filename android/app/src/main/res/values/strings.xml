@@ -5,4 +5,6 @@
     <string name="subtype_ru">Русский (Говорун)</string>
     <string name="subtype_en">English (Govorun)</string>
     <string name="subtype_uk">Українська (Говорун)</string>
+    <string name="accessibility_service_label">Говорун — кнопка поверх клавиатуры</string>
+    <string name="accessibility_service_description">Показывает аккуратную кнопку микрофона и живую расшифровку прямо над вашей обычной клавиатурой и вставляет распознанный текст в активное поле ввода. Голос обрабатывается только локально на телефоне.</string>
 </resources>

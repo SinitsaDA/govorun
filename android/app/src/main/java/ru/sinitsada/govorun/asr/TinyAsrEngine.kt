@@ -1,10 +1,15 @@
 package ru.sinitsada.govorun.asr
 
 import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
@@ -14,6 +19,19 @@ data class TranscriptionResult(
     val detectedLanguage: String,
     val elapsedMs: Long
 )
+
+data class LiveTranscript(
+    val committed: String = "",
+    val partial: String = "",
+    val language: String = ""
+) {
+    val fullText: String
+        get() = when {
+            committed.isBlank() -> partial.trim()
+            partial.isBlank() -> committed.trim()
+            else -> "${committed.trim()} ${partial.trim()}"
+        }
+}
 
 sealed class EngineState {
     data object Idle : EngineState()
@@ -35,17 +53,29 @@ class TinyAsrEngine {
         }
     }
     private val dispatcher = executor.asCoroutineDispatcher()
+    private val engineScope = CoroutineScope(SupervisorJob() + dispatcher)
 
     @Volatile
     private var handle: Long = 0L
 
+    @Volatile
+    private var activeSessionHandle: Long = 0L
+
+    private var chunkChannel: Channel<FloatArray>? = null
+    private var pumpJob: Job? = null
+    private var liveStartTimeMs: Long = 0L
+
     private val _state = MutableStateFlow<EngineState>(EngineState.Idle)
     val state: StateFlow<EngineState> = _state.asStateFlow()
+
+    private val _liveTranscript = MutableStateFlow(LiveTranscript())
+    val liveTranscript: StateFlow<LiveTranscript> = _liveTranscript.asStateFlow()
 
     val libraryVersion: Int
         get() = runCatching { TinyAsrNative.nativeVersion() }.getOrDefault(0)
 
     suspend fun loadModels(modelId: String, asrFile: File, vadFile: File) {
+        cancelLiveSession()
         _state.value = EngineState.Loading("Загрузка модели «$modelId»…")
         try {
             val ready = withContext(dispatcher) {
@@ -82,6 +112,96 @@ class TinyAsrEngine {
         }
     }
 
+    suspend fun startLiveSession(
+        languages: String,
+        beamWidth: Int = 4,
+        lowCpu: Boolean = false
+    ) {
+        cancelLiveSession()
+        withContext(dispatcher) {
+            val current = handle
+            if (current == 0L) {
+                throw IllegalStateException("Движок tinyasr ещё не загружен")
+            }
+            val session = TinyAsrNative.nativeSessionStart(current, languages, beamWidth, lowCpu)
+            if (session == 0L) {
+                throw IllegalStateException("Не удалось запустить потоковую сессию распознавания")
+            }
+            activeSessionHandle = session
+            liveStartTimeMs = SystemClock.elapsedRealtime()
+            _liveTranscript.value = LiveTranscript(language = languages)
+
+            val ch = Channel<FloatArray>(capacity = Channel.UNLIMITED)
+            chunkChannel = ch
+            pumpJob = engineScope.launch {
+                for (chunk in ch) {
+                    val s = activeSessionHandle
+                    if (s == 0L) break
+                    val triple = TinyAsrNative.nativeSessionPush(s, chunk)
+                    if (triple != null && triple.size >= 3) {
+                        _liveTranscript.value = LiveTranscript(
+                            committed = triple[0].orEmpty(),
+                            partial = triple[1].orEmpty(),
+                            language = triple[2].orEmpty()
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun pushLiveChunk(chunk: FloatArray) {
+        if (chunk.isEmpty()) return
+        chunkChannel?.trySend(chunk)
+    }
+
+    suspend fun finishLiveSession(): TranscriptionResult {
+        val ch = chunkChannel
+        val job = pumpJob
+        chunkChannel = null
+        pumpJob = null
+        ch?.close()
+        job?.join()
+
+        return withContext(dispatcher) {
+            val s = activeSessionHandle
+            activeSessionHandle = 0L
+            if (s == 0L) {
+                return@withContext TranscriptionResult("", "", 0L)
+            }
+            val finishStart = SystemClock.elapsedRealtime()
+            val pair = TinyAsrNative.nativeSessionFinish(s)
+            val elapsed = SystemClock.elapsedRealtime() - finishStart
+            val text = pair?.getOrNull(0)?.trim().orEmpty()
+            val lang = pair?.getOrNull(1)?.trim().orEmpty()
+            _liveTranscript.value = LiveTranscript(committed = text, partial = "", language = lang)
+            TranscriptionResult(
+                text = text,
+                detectedLanguage = lang,
+                elapsedMs = elapsed
+            )
+        }
+    }
+
+    suspend fun cancelLiveSession() {
+        val ch = chunkChannel
+        val job = pumpJob
+        chunkChannel = null
+        pumpJob = null
+        ch?.close()
+        job?.cancel()
+        runCatching { job?.join() }
+
+        withContext(dispatcher) {
+            val s = activeSessionHandle
+            activeSessionHandle = 0L
+            if (s != 0L) {
+                TinyAsrNative.nativeSessionCancel(s)
+            }
+            _liveTranscript.value = LiveTranscript()
+        }
+    }
+
     suspend fun transcribe(
         samples: FloatArray,
         languages: String,
@@ -109,6 +229,11 @@ class TinyAsrEngine {
 
     fun close() {
         executor.execute {
+            val s = activeSessionHandle
+            activeSessionHandle = 0L
+            if (s != 0L) {
+                TinyAsrNative.nativeSessionCancel(s)
+            }
             val current = handle
             handle = 0L
             if (current != 0L) {

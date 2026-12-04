@@ -127,6 +127,23 @@ fun SettingsScreen(
             )
         }
 
+        // Floating button above standard keyboard
+        SettingsCard(title = "Кнопка поверх клавиатуры") {
+            ToggleRow(
+                title = "Показывать только с клавиатурой",
+                subtitle = "Кнопка появляется при открытии клавиатуры и прячется, когда вы читаете",
+                checked = settings.floatingOnlyWithKeyboard,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(floatingOnlyWithKeyboard = v) } }
+            )
+
+            ToggleRow(
+                title = "Сначала показать текст — вставлять по нажатию",
+                subtitle = "После кнопки «Стоп» текст остаётся в стеклянной строке: нажмите на текст, чтобы вставить, или «Отмена»",
+                checked = settings.tapTextToInsert,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(tapTextToInsert = v) } }
+            )
+        }
+
         // Behavior & quality
         SettingsCard(title = "Поведение и точность") {
             Row(
@@ -153,10 +170,24 @@ fun SettingsScreen(
             )
 
             ToggleRow(
-                title = "Виброотклик клавиатуры",
-                subtitle = "Короткая вибрация при старте и остановке записи",
+                title = "Виброотклик",
+                subtitle = "Короткая вибрация при старте, вставке и остановке записи",
                 checked = settings.hapticFeedback,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(hapticFeedback = v) } }
+            )
+
+            ToggleRow(
+                title = "Клавиатура IME: сразу слушать при открытии",
+                subtitle = "В режиме отдельной клавиатуры запись начинается автоматически",
+                checked = settings.imeAutoStart,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(imeAutoStart = v) } }
+            )
+
+            ToggleRow(
+                title = "Клавиатура IME: возвращать обычную клавиатуру",
+                subtitle = "После вставки текста автоматически переключиться обратно",
+                checked = settings.imeAutoReturn,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(imeAutoReturn = v) } }
             )
 
             ToggleRow(

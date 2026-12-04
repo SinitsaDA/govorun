@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
@@ -25,8 +26,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,6 +42,7 @@ import ru.sinitsada.govorun.asr.EngineState
 import ru.sinitsada.govorun.model.AnimationStyle
 import ru.sinitsada.govorun.ui.components.VoiceWaveCanvas
 import ru.sinitsada.govorun.ui.theme.GovorunCoral
+import ru.sinitsada.govorun.ui.theme.GovorunCyan
 import ru.sinitsada.govorun.ui.theme.GovorunEmerald
 
 @Composable
@@ -46,6 +50,7 @@ fun HomeScreen(
     engineState: EngineState,
     libraryVersion: Int,
     hasMicPermission: Boolean,
+    isFloatingEnabled: Boolean,
     isImeEnabled: Boolean,
     isImeSelected: Boolean,
     animationStyle: AnimationStyle,
@@ -56,6 +61,8 @@ fun HomeScreen(
     testLevel: Float,
     testStatus: String?,
     onRequestMicPermission: () -> Unit,
+    onOpenAppInfo: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onOpenImeSettings: () -> Unit,
     onShowImePicker: () -> Unit,
     onToggleTestRecording: () -> Unit
@@ -124,7 +131,7 @@ fun HomeScreen(
             }
         }
 
-        // Setup checklist
+        // RECOMMENDED MODE: Floating mic button + live glass bar above standard keyboard!
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             shape = RoundedCornerShape(20.dp),
@@ -134,39 +141,90 @@ fun HomeScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = GovorunCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Кнопка поверх клавиатуры",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (isFloatingEnabled) {
+                            GovorunEmerald.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        }
+                    ) {
+                        Text(
+                            text = if (isFloatingEnabled) "Включена" else "Удобнее всего",
+                            color = if (isFloatingEnabled) GovorunEmerald else MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
                 Text(
-                    text = "Подключение клавиатуры",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    text = "Вы остаётесь на своей обычной клавиатуре (Samsung, Gboard и др.). Над ней появляется синяя кнопка микрофона и живая строка с расшифровкой — нажмите на текст, и он сразу вставится в чат.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 SetupStepRow(
                     done = hasMicPermission,
                     title = "1. Доступ к микрофону",
-                    subtitle = "Нужен для записи голоса. Звук распознаётся только на телефоне.",
+                    subtitle = "Голос распознаётся только локально на телефоне.",
                     actionLabel = if (hasMicPermission) "Разрешено" else "Разрешить",
                     onAction = onRequestMicPermission
                 )
 
                 SetupStepRow(
-                    done = isImeEnabled,
-                    title = "2. Включить клавиатуру «Говорун»",
-                    subtitle = "Откройте настройки клавиатур Android и активируйте «Говорун (голос)».",
-                    actionLabel = if (isImeEnabled) "Включена" else "Открыть",
-                    onAction = onOpenImeSettings
+                    done = isFloatingEnabled,
+                    title = "2. Включить кнопку Говорун",
+                    subtitle = "Спец. возможности → Установленные приложения → «Говорун — кнопка поверх клавиатуры» → Вкл.",
+                    actionLabel = if (isFloatingEnabled) "Активна" else "Включить",
+                    onAction = onOpenAccessibilitySettings
                 )
 
-                SetupStepRow(
-                    done = isImeSelected,
-                    title = "3. Выбрать клавиатуру для ввода",
-                    subtitle = "Нажмите на значок глобуса в любой программе или выберите прямо сейчас.",
-                    actionLabel = if (isImeSelected) "Активна" else "Выбрать",
-                    onAction = onShowImePicker
-                )
+                if (!isFloatingEnabled) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Если Android пишет «Ограниченная настройка» (для APK вне Google Play):",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Нажмите кнопку ниже → в правом верхнем углу нажмите ⋮ → «Разрешить ограниченные настройки», затем вернитесь и включите шаг 2.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(onClick = onOpenAppInfo) {
+                                Text("Открыть «О приложении» (разрешить настройки)")
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Built-in test dictation area
+        // Built-in test field (works directly with the floating button right above standard keyboard!)
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             shape = RoundedCornerShape(20.dp),
@@ -177,12 +235,12 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Проверка диктовки",
+                    text = "Поле для проверки",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Нажмите на поле ниже, чтобы проверить голосовую клавиатуру, или протестируйте распознавание кнопкой «Диктовать».",
+                    text = "Нажмите на поле ниже: откроется ваша обычная клавиатура, а над ней появится синяя кнопка микрофона «Говорун». Или проверьте микрофон кнопкой «Диктовать».",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -190,7 +248,7 @@ fun HomeScreen(
                 OutlinedTextField(
                     value = testText,
                     onValueChange = onTestTextChange,
-                    placeholder = { Text("Здесь появится распознанный текст со знаками препинания…") },
+                    placeholder = { Text("Нажмите сюда и продиктуйте фразу…") },
                     minLines = 3,
                     maxLines = 6,
                     shape = RoundedCornerShape(14.dp),
@@ -204,7 +262,7 @@ fun HomeScreen(
                     isProcessing = isProcessingTest,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(44.dp)
                 )
 
                 Row(
@@ -235,14 +293,14 @@ fun HomeScreen(
                         } else {
                             Icon(Icons.Rounded.Mic, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Диктовать")
+                            Text("Тест микрофона")
                         }
                     }
 
                     FilledTonalButton(onClick = onShowImePicker) {
                         Icon(Icons.Rounded.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Клавиатура")
+                        Text("Клавиатуры")
                     }
                 }
 
@@ -253,6 +311,37 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+            }
+        }
+
+        // Secondary mode: standalone Voice Keyboard (IME)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Альтернатива: отдельная клавиатура «Говорун»",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Не требует «Специальных возможностей». Переключается значком клавиатуры в нижнем углу экрана.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                HorizontalDivider()
+                SetupStepRow(
+                    done = isImeEnabled,
+                    title = "Клавиатура «Говорун (голос)»",
+                    subtitle = if (isImeSelected) "Сейчас выбрана активной." else "Включается в списке клавиатур Android.",
+                    actionLabel = if (isImeEnabled) "Включена" else "Включить",
+                    onAction = onOpenImeSettings
+                )
             }
         }
     }

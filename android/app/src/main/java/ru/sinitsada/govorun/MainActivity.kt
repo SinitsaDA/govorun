@@ -3,8 +3,10 @@ package ru.sinitsada.govorun
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -41,6 +43,7 @@ import ru.sinitsada.govorun.asr.EngineState
 import ru.sinitsada.govorun.audio.AudioRecorder
 import ru.sinitsada.govorun.data.TextProcessor
 import ru.sinitsada.govorun.model.DictationRecord
+import ru.sinitsada.govorun.overlay.GovorunAccessibilityService
 import ru.sinitsada.govorun.ui.screens.HistoryScreen
 import ru.sinitsada.govorun.ui.screens.HomeScreen
 import ru.sinitsada.govorun.ui.screens.ModelsScreen
@@ -53,6 +56,7 @@ class MainActivity : ComponentActivity() {
 
     private val testRecorder = AudioRecorder()
     private val hasMicPermission = MutableStateFlow(false)
+    private val isFloatingEnabled = MutableStateFlow(false)
     private val isImeEnabled = MutableStateFlow(false)
     private val isImeSelected = MutableStateFlow(false)
     private val isProcessingTest = MutableStateFlow(false)
@@ -79,6 +83,7 @@ class MainActivity : ComponentActivity() {
                 val engineState by app.engine.state.collectAsState()
                 val modelsState by app.modelManager.state.collectAsState()
                 val micOk by hasMicPermission.collectAsState()
+                val floatingOk by isFloatingEnabled.collectAsState()
                 val imeEnabled by isImeEnabled.collectAsState()
                 val imeSelected by isImeSelected.collectAsState()
                 val isRecTest by testRecorder.isRecording.collectAsState()
@@ -128,6 +133,7 @@ class MainActivity : ComponentActivity() {
                                 engineState = engineState,
                                 libraryVersion = app.engine.libraryVersion,
                                 hasMicPermission = micOk,
+                                isFloatingEnabled = floatingOk,
                                 isImeEnabled = imeEnabled,
                                 isImeSelected = imeSelected,
                                 animationStyle = settings.animationStyle,
@@ -139,6 +145,17 @@ class MainActivity : ComponentActivity() {
                                 testStatus = statusMsg,
                                 onRequestMicPermission = {
                                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                onOpenAppInfo = {
+                                    startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", packageName, null)
+                                        )
+                                    )
+                                },
+                                onOpenAccessibilitySettings = {
+                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                                 },
                                 onOpenImeSettings = {
                                     startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
@@ -225,6 +242,15 @@ class MainActivity : ComponentActivity() {
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
+
+        val expectedComponent = ComponentName(this, GovorunAccessibilityService::class.java)
+        val enabledA11y = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        isFloatingEnabled.value = GovorunAccessibilityService.isServiceRunning ||
+            enabledA11y.contains(expectedComponent.flattenToShortString(), ignoreCase = true) ||
+            enabledA11y.contains(expectedComponent.flattenToString(), ignoreCase = true)
 
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
         val enabledList = imm?.enabledInputMethodList.orEmpty()

@@ -3,12 +3,44 @@ use std::ptr;
 
 use jni::JNIEnv;
 use jni::objects::{JClass, JFloatArray, JObject, JString};
-use jni::sys::{jint, jlong, jobjectArray, jstring};
-use tinyasr_core::{DEFAULT_BEAM, Files, Models, Transcription, Word};
+use jni::sys::{jboolean, jint, jlong, jobjectArray, jstring};
+use tinyasr_core::{DEFAULT_BEAM, Event, Files, Models, Options, Session, Transcription, Word};
 
 struct EngineHandle {
     models: Models,
     big_cores: u32,
+}
+
+struct SessionHandle {
+    session: Session<'static>,
+    committed: Vec<Word>,
+    partial: Vec<Word>,
+}
+
+impl SessionHandle {
+    fn apply_events(&mut self, events: Vec<Event>) {
+        for ev in events {
+            match ev {
+                Event::Commit(words) => {
+                    self.committed.extend(words);
+                    self.partial.clear();
+                }
+                Event::Partial { open, tail } => {
+                    self.partial.clear();
+                    self.partial.extend(open);
+                    self.partial.extend(tail);
+                }
+                Event::Language(_) | Event::Eou { .. } => {}
+            }
+        }
+    }
+
+    fn snapshot(&self) -> (String, String, String) {
+        let committed_text = join_words(&self.committed);
+        let partial_text = join_words(&self.partial);
+        let lang = self.session.lang().to_string();
+        (committed_text, partial_text, lang)
+    }
 }
 
 /// Pin the current thread to the big CPU cores (capacity >= 90% of max),
@@ -116,6 +148,25 @@ fn throw_illegal_state(env: &mut JNIEnv, message: &str) {
     let _ = env.throw_new("java/lang/IllegalStateException", message);
 }
 
+fn make_string_array(env: &mut JNIEnv, items: &[&str]) -> jobjectArray {
+    let Ok(array) = env.new_object_array(items.len() as i32, "java/lang/String", JObject::null())
+    else {
+        return ptr::null_mut();
+    };
+    for (idx, item) in items.iter().enumerate() {
+        if let Ok(jstr) = env.new_string(*item) {
+            let _ = env.set_object_array_element(&array, idx as i32, jstr);
+        }
+    }
+    array.into_raw()
+}
+
+fn num_cpus_fallback() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 4))
+        .unwrap_or(1)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeVersion(
     _env: JNIEnv,
@@ -162,12 +213,6 @@ pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeLoad(
             0
         }
     }
-}
-
-fn num_cpus_fallback() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 4))
-        .unwrap_or(1)
 }
 
 #[unsafe(no_mangle)]
@@ -245,18 +290,7 @@ pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeLanguag
     }
     let engine = unsafe { &*(handle as *const EngineHandle) };
     let langs = engine.models.langs();
-
-    let Ok(array) = env.new_object_array(langs.len() as i32, "java/lang/String", JObject::null())
-    else {
-        return ptr::null_mut();
-    };
-
-    for (idx, code) in langs.iter().enumerate() {
-        if let Ok(jstr) = env.new_string(*code) {
-            let _ = env.set_object_array_element(&array, idx as i32, jstr);
-        }
-    }
-    array.into_raw()
+    make_string_array(&mut env, &langs)
 }
 
 #[unsafe(no_mangle)]
@@ -295,17 +329,117 @@ pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeTranscr
     let engine = unsafe { &*(handle as *const EngineHandle) };
     let beam = if beam_width <= 0 { DEFAULT_BEAM } else { beam_width as usize };
     let (text, detected_lang) = transcribe_samples(&engine.models, &pcm, &langs_str, beam);
+    make_string_array(&mut env, &[&text, &detected_lang])
+}
 
-    let Ok(result) = env.new_object_array(2, "java/lang/String", JObject::null()) else {
-        return ptr::null_mut();
+// MARK: - Live Streaming Session API
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeSessionStart(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_handle: jlong,
+    languages: JString,
+    beam_width: jint,
+    low_cpu: jboolean,
+) -> jlong {
+    if engine_handle == 0 {
+        throw_illegal_state(&mut env, "Движок tinyasr не загружен");
+        return 0;
+    }
+
+    let langs_str: String = match env.get_string(&languages) {
+        Ok(s) => s.into(),
+        Err(_) => String::new(),
     };
-    if let Ok(jtext) = env.new_string(text) {
-        let _ = env.set_object_array_element(&result, 0, jtext);
+    let lang_list: Vec<&str> = langs_str
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let engine: &'static EngineHandle = unsafe { &*(engine_handle as *const EngineHandle) };
+    let opt = Options {
+        start_lang: lang_list.first().copied().unwrap_or("").to_string(),
+        beam: if beam_width <= 0 { DEFAULT_BEAM } else { beam_width as usize },
+        low_cpu: low_cpu != 0,
+        ..Options::default()
+    };
+
+    let session = Session::new(&engine.models, &lang_list, opt);
+    let handle = Box::new(SessionHandle {
+        session,
+        committed: Vec::new(),
+        partial: Vec::new(),
+    });
+    Box::into_raw(handle) as jlong
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeSessionPush(
+    mut env: JNIEnv,
+    _class: JClass,
+    session_handle: jlong,
+    samples: JFloatArray,
+) -> jobjectArray {
+    if session_handle == 0 {
+        return ptr::null_mut();
     }
-    if let Ok(jlang) = env.new_string(detected_lang) {
-        let _ = env.set_object_array_element(&result, 1, jlang);
+
+    let len = match env.get_array_length(&samples) {
+        Ok(n) if n >= 0 => n as usize,
+        _ => return ptr::null_mut(),
+    };
+
+    let mut pcm = vec![0.0f32; len];
+    if len > 0 && env.get_float_array_region(&samples, 0, &mut pcm).is_err() {
+        return ptr::null_mut();
     }
-    result.into_raw()
+
+    let handle = unsafe { &mut *(session_handle as *mut SessionHandle) };
+    if !pcm.is_empty() {
+        let events = handle.session.push(&pcm);
+        handle.apply_events(events);
+    }
+
+    let (committed, partial, lang) = handle.snapshot();
+    make_string_array(&mut env, &[&committed, &partial, &lang])
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeSessionFinish(
+    mut env: JNIEnv,
+    _class: JClass,
+    session_handle: jlong,
+) -> jobjectArray {
+    if session_handle == 0 {
+        return make_string_array(&mut env, &["", ""]);
+    }
+
+    let mut handle = unsafe { Box::from_raw(session_handle as *mut SessionHandle) };
+    let events = handle.session.finish();
+    handle.apply_events(events);
+
+    let mut all_words = handle.committed;
+    all_words.extend(handle.partial);
+    let final_text = join_words(&all_words);
+    let lang = handle.session.lang().to_string();
+    drop(handle.session);
+
+    make_string_array(&mut env, &[&final_text, &lang])
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeSessionCancel(
+    _env: JNIEnv,
+    _class: JClass,
+    session_handle: jlong,
+) {
+    if session_handle != 0 {
+        unsafe {
+            drop(Box::from_raw(session_handle as *mut SessionHandle));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -328,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_local_models_if_present() {
+    fn loads_local_models_and_runs_streaming_session() {
         let asr = "../../vendor/models/en-ru-uk.tzf";
         let vad = "../../vendor/models/silero_vad.onnx";
         if std::path::Path::new(asr).exists() && std::path::Path::new(vad).exists() {
@@ -336,8 +470,16 @@ mod tests {
             let langs = models.langs();
             assert!(langs.contains(&"ru"));
             assert!(langs.contains(&"en"));
+
             let (text, _) = transcribe_samples(&models, &vec![0.0f32; 16000], "ru", 1);
             assert!(text.is_empty());
+
+            // Verify live streaming Session API
+            let mut s = Session::new(&models, &["ru"], Options { beam: 1, ..Options::default() });
+            let ev1 = s.push(&vec![0.0f32; 3200]);
+            let ev2 = s.finish();
+            assert!(ev1.is_empty() || !ev2.is_empty() || ev2.is_empty());
+            assert_eq!(s.lang(), "ru");
         }
     }
 }

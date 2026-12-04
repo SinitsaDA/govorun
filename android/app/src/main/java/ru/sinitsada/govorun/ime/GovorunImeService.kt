@@ -14,6 +14,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
@@ -50,12 +52,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -90,6 +96,8 @@ import ru.sinitsada.govorun.model.TriggerMode
 import ru.sinitsada.govorun.ui.components.VoiceWaveCanvas
 import ru.sinitsada.govorun.ui.theme.GovorunCoral
 import ru.sinitsada.govorun.ui.theme.GovorunCyan
+import ru.sinitsada.govorun.ui.theme.GovorunEmerald
+import ru.sinitsada.govorun.ui.theme.GovorunIndigo
 import ru.sinitsada.govorun.ui.theme.GovorunSlateBg
 import ru.sinitsada.govorun.ui.theme.GovorunSurface
 import ru.sinitsada.govorun.ui.theme.GovorunSurfaceHigh
@@ -153,14 +161,26 @@ class GovorunImeService :
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         refreshMicPermission()
-        serviceScope.launch { app.ensureEngineReady() }
+        serviceScope.launch {
+            app.ensureEngineReady()
+            if (app.settingsRepository.settings.value.imeAutoStart &&
+                hasMicPermission.value &&
+                !recorder.isRecording.value &&
+                !isProcessing.value
+            ) {
+                startRecording()
+            }
+        }
     }
 
     override fun onWindowHidden() {
         super.onWindowHidden()
         stopBackspaceRepeat()
         if (recorder.isRecording.value) {
-            serviceScope.launch { recorder.cancel() }
+            serviceScope.launch {
+                recorder.cancel()
+                app.engine.cancelLiveSession()
+            }
         }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
@@ -168,6 +188,7 @@ class GovorunImeService :
 
     override fun onDestroy() {
         stopBackspaceRepeat()
+        serviceScope.launch { app.engine.cancelLiveSession() }
         serviceScope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         store.clear()
@@ -211,14 +232,23 @@ class GovorunImeService :
             return
         }
 
-        runCatching {
-            vibrateClick(heavy = true)
-            statusText.value = "Слушаю…"
-            recorder.start(onAutoStop = {
-                serviceScope.launch { stopAndTranscribe() }
-            })
-        }.onFailure { err ->
-            statusText.value = err.message ?: "Ошибка микрофона"
+        serviceScope.launch {
+            runCatching {
+                vibrateClick(heavy = true)
+                statusText.value = "Слушаю…"
+                val settings = app.settingsRepository.settings.value
+                app.engine.startLiveSession(
+                    languages = settings.languageCode,
+                    beamWidth = settings.beamWidth,
+                    lowCpu = false
+                )
+                recorder.start(
+                    onChunk = { chunk -> app.engine.pushLiveChunk(chunk) },
+                    onAutoStop = { serviceScope.launch { stopAndTranscribe() } }
+                )
+            }.onFailure { err ->
+                statusText.value = err.message ?: "Ошибка микрофона"
+            }
         }
     }
 
@@ -226,22 +256,19 @@ class GovorunImeService :
         if (!recorder.isRecording.value || isProcessing.value) return
         vibrateClick()
         isProcessing.value = true
-        statusText.value = "Распознаю…"
+        statusText.value = "Завершаю…"
 
         serviceScope.launch {
             try {
                 val recording = recorder.stop()
                 if (recording.durationSec < 0.15) {
+                    app.engine.cancelLiveSession()
                     statusText.value = "Слишком короткая запись"
                     return@launch
                 }
 
                 val settings = app.settingsRepository.settings.value
-                val result = app.engine.transcribe(
-                    samples = recording.samples,
-                    languages = settings.languageCode,
-                    beamWidth = settings.beamWidth
-                )
+                val result = app.engine.finishLiveSession()
 
                 val processed = TextProcessor.apply(
                     rawText = result.text,
@@ -261,7 +288,10 @@ class GovorunImeService :
                             recognitionTimeMs = result.elapsedMs
                         )
                     )
-                    statusText.value = "Готово · ${result.elapsedMs} мс"
+                    statusText.value = "Вставлено · ${result.elapsedMs} мс"
+                    if (settings.imeAutoReturn) {
+                        switchKeyboard(showPickerDirectly = false)
+                    }
                 }
             } catch (t: Throwable) {
                 statusText.value = t.message ?: "Ошибка распознавания"
@@ -276,6 +306,7 @@ class GovorunImeService :
         vibrateClick()
         serviceScope.launch {
             recorder.cancel()
+            app.engine.cancelLiveSession()
             statusText.value = "Запись отменена"
         }
     }
@@ -368,6 +399,7 @@ class GovorunImeService :
     private fun ImeKeyboardContent() {
         val settings by app.settingsRepository.settings.collectAsState()
         val engineState by app.engine.state.collectAsState()
+        val live by app.engine.liveTranscript.collectAsState()
         val recording by recorder.isRecording.collectAsState()
         val level by recorder.level.collectAsState()
         val elapsedSec by recorder.elapsedSec.collectAsState()
@@ -400,6 +432,60 @@ class GovorunImeService :
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Live glass preview bar while recording (tap to finish & insert!)
+            if (recording && live.fullText.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF101C33))
+                        .border(
+                            1.2.dp,
+                            Brush.horizontalGradient(listOf(GovorunCyan, GovorunIndigo)),
+                            RoundedCornerShape(18.dp)
+                        )
+                        .clickable { stopAndTranscribe() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = buildAnnotatedString {
+                            if (live.committed.isNotBlank()) {
+                                withStyle(SpanStyle(color = Color.White)) {
+                                    append(live.committed.trim())
+                                }
+                            }
+                            if (live.partial.isNotBlank()) {
+                                if (live.committed.isNotBlank()) append(" ")
+                                withStyle(SpanStyle(color = Color(0xFFBAE6FD))) {
+                                    append(live.partial.trim())
+                                }
+                            }
+                        },
+                        fontSize = 15.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = GovorunEmerald,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Вставить",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
             // Top bar: language selector + status + settings button
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -409,7 +495,7 @@ class GovorunImeService :
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = GovorunSurfaceHigh,
-                    modifier = Modifier.clickable { cycleLanguage() }
+                    modifier = Modifier.clickable(enabled = !recording) { cycleLanguage() }
                 ) {
                     Text(
                         text = currentChoice.shortTitle,
@@ -449,7 +535,7 @@ class GovorunImeService :
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(104.dp),
+                    .height(100.dp),
                 contentAlignment = Alignment.Center
             ) {
                 VoiceWaveCanvas(
@@ -459,7 +545,7 @@ class GovorunImeService :
                     isProcessing = processing,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(82.dp)
+                        .height(80.dp)
                 )
 
                 if (!micOk) {
@@ -527,7 +613,7 @@ class GovorunImeService :
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(76.dp)
+                                .size(74.dp)
                                 .clip(CircleShape)
                                 .background(micBg)
                                 .then(micModifier)
@@ -542,13 +628,13 @@ class GovorunImeService :
                                     imageVector = Icons.Rounded.Stop,
                                     contentDescription = "Остановить запись",
                                     tint = Color.White,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 )
                                 else -> Icon(
                                     imageVector = Icons.Rounded.Mic,
                                     contentDescription = "Начать диктовку",
                                     tint = Color(0xFF042235),
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 )
                             }
                         }

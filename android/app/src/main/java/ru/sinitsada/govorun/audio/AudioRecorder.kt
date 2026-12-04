@@ -47,7 +47,10 @@ class AudioRecorder {
     val elapsedSec: StateFlow<Float> = _elapsedSec.asStateFlow()
 
     @SuppressLint("MissingPermission")
-    fun start(onAutoStop: (() -> Unit)? = null) {
+    fun start(
+        onChunk: ((FloatArray) -> Unit)? = null,
+        onAutoStop: (() -> Unit)? = null
+    ) {
         if (_isRecording.value) return
 
         val minBuf = AudioRecord.getMinBufferSize(
@@ -84,7 +87,7 @@ class AudioRecorder {
         _isRecording.value = true
 
         recordJob = scope.launch {
-            val readBuf = FloatArray(1024)
+            val readBuf = FloatArray(2048) // ~128 ms chunks — ideal for streaming tinyasr Session
             var smoothedLevel = 0f
             while (isActive && _isRecording.value) {
                 val read = recorder.read(readBuf, 0, readBuf.size, AudioRecord.READ_BLOCKING)
@@ -99,12 +102,15 @@ class AudioRecorder {
                     smoothedLevel = smoothedLevel * 0.55f + normalized * 0.45f
                     _level.value = smoothedLevel
 
+                    val chunkCopy = readBuf.copyOf(read)
+                    onChunk?.invoke(chunkCopy)
+
                     val reachedLimit: Boolean
                     synchronized(bufferLock) {
                         val remaining = MAX_SAMPLES - totalSamples
                         val take = min(read, remaining)
                         if (take > 0) {
-                            chunks.add(readBuf.copyOf(take))
+                            chunks.add(if (take == read) chunkCopy else chunkCopy.copyOf(take))
                             totalSamples += take
                         }
                         _elapsedSec.value = totalSamples.toFloat() / SAMPLE_RATE.toFloat()
