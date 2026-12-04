@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?if $(sys.BUILDARCH) = x64 ?>
+    <?define ProductName = "Говорун (64-бит)" ?>
+    <?define UpgradeGuid = "9D3E6B42-81A4-4F02-B5C1-77A84D1F9001" ?>
+  <?else?>
+    <?define ProductName = "Говорун (32-бит)" ?>
+    <?define UpgradeGuid = "9D3E6B42-81A4-4F02-B5C1-77A84D1F9002" ?>
+  <?endif?>
+
+  <Package
+    Name="$(var.ProductName)"
+    Manufacturer="SinitsaDA"
+    Version="$(var.AppVersion)"
+    UpgradeCode="$(var.UpgradeGuid)"
+    Language="1049"
+    Codepage="1251"
+    Scope="perMachine">
+
+    <MajorUpgrade
+      DowngradeErrorMessage="Более новая версия Говоруна уже установлена."
+      AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="GovorunIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="GovorunIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/SinitsaDA/govorun" />
+
+    <!-- ProgramFiles6432Folder автоматически выбирает Program Files на x64 и Program Files (x86)/Program Files на x86 -->
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Govorun">
+        <Directory Id="MODELSFOLDER" Name="Models" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Говорун" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="*">
+        <File Id="GovorunExe" Name="Govorun.exe" Source="$(var.ExePath)" KeyPath="yes" />
+      </Component>
+      <Component Id="BuildInfoFile" Guid="*">
+        <File Id="TinyAsrBuildInfoJson" Name="TinyASRBuildInfo.json" Source="$(var.CommonDir)\TinyASRBuildInfo.json" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ModelFiles" Directory="MODELSFOLDER">
+      <Component Id="AsrModelFile" Guid="*">
+        <File Id="EnRuUkTzf" Name="en-ru-uk.tzf" Source="$(var.CommonDir)\Models\en-ru-uk.tzf" KeyPath="yes" />
+      </Component>
+      <Component Id="VadModelFile" Guid="*">
+        <File Id="SileroVadOnnx" Name="silero_vad.onnx" Source="$(var.CommonDir)\Models\silero_vad.onnx" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Shortcuts" Directory="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="4B7F8120-52E1-4E31-8A9C-3C9E22B671AA">
+        <Shortcut
+          Id="GovorunStartShortcut"
+          Name="Говорун"
+          Description="Локальная голосовая диктовка"
+          Target="[INSTALLFOLDER]Govorun.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="GovorunIcon" />
+        <RemoveFolder Id="CleanStartMenuFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\SinitsaDA\Govorun" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="Говорун" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="ModelFiles" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

@@ -1,0 +1,209 @@
+name: Build Windows (x64 & x86, EXE & MSI)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'windows/**'
+      - '.github/workflows/release-windows.yml'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Опционально: тег существующего GitHub Release (например v1.1.0), куда прикрепить файлы'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  TINYASR_COMMIT: '074a32767c4e9a1088355399156372b38ee09354'
+  MODEL_EN_RU_UK_SHA256: '5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53'
+  MODEL_VAD_SHA256: '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.release_tag }}"
+          if (-not $tag -and "${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          }
+          if ($tag) {
+            $v = $tag.TrimStart('v')
+          } else {
+            $cargo = Get-Content windows/Cargo.toml -Raw
+            if ($cargo -match 'version\s*=\s*"([^"]+)"') {
+              $v = $Matches[1]
+            } else {
+              $v = "1.1.0"
+            }
+          }
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Building Govorun Windows v$v (tag='$tag')"
+
+      - name: Install Rust (x64 + x86 MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+
+      - name: Fetch pinned tinyasr and verified models
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path vendor/models | Out-Null
+
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/dkaraush/tinyasr.git vendor/tinyasr
+          Push-Location vendor/tinyasr
+          git fetch --depth 1 origin $env:TINYASR_COMMIT
+          git checkout --detach $env:TINYASR_COMMIT
+          git sparse-checkout set src include
+          $env:TINYASR_DATE = (git show -s --format=%cI HEAD).Trim()
+          Pop-Location
+
+          python - <<'PY'
+          import gzip, hashlib, json, os, shutil, urllib.request
+
+          commit = os.environ["TINYASR_COMMIT"]
+          files = [
+              ("en-ru-uk.tzf.gz", "en-ru-uk.tzf", os.environ["MODEL_EN_RU_UK_SHA256"]),
+              ("silero_vad.onnx.gz", "silero_vad.onnx", os.environ["MODEL_VAD_SHA256"]),
+          ]
+          blob_shas = {}
+          for gz_name, out_name, expected_sha256 in files:
+              url = f"https://github.com/dkaraush/tinyasr/raw/{commit}/models/{gz_name}"
+              gz_path = os.path.join("vendor", "models", gz_name)
+              out_path = os.path.join("vendor", "models", out_name)
+              print(f"Downloading {url}...")
+              urllib.request.urlretrieve(url, gz_path)
+              data = open(gz_path, "rb").read()
+              actual_sha256 = hashlib.sha256(data).hexdigest()
+              if actual_sha256 != expected_sha256:
+                  raise RuntimeError(f"SHA-256 mismatch for {gz_name}: {actual_sha256} != {expected_sha256}")
+              blob_sha1 = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+              blob_shas[out_name] = blob_sha1
+              with gzip.open(gz_path, "rb") as f_in, open(out_path, "wb") as f_out:
+                  shutil.copyfileobj(f_in, f_out)
+              print(f"Verified & unpacked {out_name} (git blob sha1: {blob_sha1})")
+
+          info = {
+              "tinyasrCommit": commit,
+              "tinyasrDate": os.environ.get("TINYASR_DATE", ""),
+              "bundledModelSha": blob_shas["en-ru-uk.tzf"],
+              "bundledVadSha": blob_shas["silero_vad.onnx"],
+          }
+          with open(os.path.join("vendor", "models", "TinyASRBuildInfo.json"), "w", encoding="utf-8") as f:
+              json.dump(info, f, indent=2)
+          PY
+
+      - name: Run Rust unit tests
+        working-directory: windows
+        shell: pwsh
+        run: cargo test --target x86_64-pc-windows-msvc
+
+      - name: Build Govorun 64-bit (x86_64)
+        working-directory: windows
+        shell: pwsh
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Build Govorun 32-bit (i686)
+        working-directory: windows
+        shell: pwsh
+        run: cargo build --release --target i686-pc-windows-msvc
+
+      - name: Stage binaries and models
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path windows/stage/x64, windows/stage/x86, windows/stage/common/Models, windows/dist | Out-Null
+
+          Copy-Item windows/target/x86_64-pc-windows-msvc/release/Govorun.exe windows/stage/x64/Govorun.exe
+          Copy-Item windows/target/i686-pc-windows-msvc/release/Govorun.exe windows/stage/x86/Govorun.exe
+          Copy-Item vendor/models/en-ru-uk.tzf windows/stage/common/Models/en-ru-uk.tzf
+          Copy-Item vendor/models/silero_vad.onnx windows/stage/common/Models/silero_vad.onnx
+          Copy-Item vendor/models/TinyASRBuildInfo.json windows/stage/common/TinyASRBuildInfo.json
+
+      - name: Build universal EXE installer (Inno Setup, auto 64-bit & 32-bit)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DStageDir=..\stage" "/DOutputDir=..\dist" windows/installer/govorun.iss
+
+      - name: Build MSI installers (WiX v5, x64 and x86)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet tool install --global wix --version 5.0.2
+          $ver = "${{ steps.ver.outputs.version }}"
+
+          wix build -arch x64 `
+            -d "AppVersion=$ver" `
+            -d "ExePath=windows\stage\x64\Govorun.exe" `
+            -d "CommonDir=windows\stage\common" `
+            -d "IconPath=windows\assets\Govorun.ico" `
+            -o "windows\dist\Govorun-$ver-x64.msi" `
+            windows/installer/govorun.wxs
+
+          wix build -arch x86 `
+            -d "AppVersion=$ver" `
+            -d "ExePath=windows\stage\x86\Govorun.exe" `
+            -d "CommonDir=windows\stage\common" `
+            -d "IconPath=windows\assets\Govorun.ico" `
+            -o "windows\dist\Govorun-$ver-x86.msi" `
+            windows/installer/govorun.wxs
+
+      - name: Create portable ZIP archives and SHA-256 checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.ver.outputs.version }}"
+
+          New-Item -ItemType Directory -Force -Path windows/stage/zip-x64/Models, windows/stage/zip-x86/Models | Out-Null
+
+          Copy-Item windows/stage/x64/Govorun.exe windows/stage/zip-x64/Govorun.exe
+          Copy-Item windows/stage/common/TinyASRBuildInfo.json windows/stage/zip-x64/TinyASRBuildInfo.json
+          Copy-Item windows/stage/common/Models/* windows/stage/zip-x64/Models/
+          Compress-Archive -Path windows/stage/zip-x64/* -DestinationPath "windows/dist/Govorun-$ver-windows-x64.zip" -Force
+
+          Copy-Item windows/stage/x86/Govorun.exe windows/stage/zip-x86/Govorun.exe
+          Copy-Item windows/stage/common/TinyASRBuildInfo.json windows/stage/zip-x86/TinyASRBuildInfo.json
+          Copy-Item windows/stage/common/Models/* windows/stage/zip-x86/Models/
+          Compress-Archive -Path windows/stage/zip-x86/* -DestinationPath "windows/dist/Govorun-$ver-windows-x86.zip" -Force
+
+          $sums = Get-ChildItem windows/dist/* | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $sums | Set-Content -Path windows/dist/SHA256SUMS-windows.txt -Encoding ascii
+          Get-ChildItem windows/dist | Format-Table Name, Length
+          Get-Content windows/dist/SHA256SUMS-windows.txt
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: govorun-windows-${{ steps.ver.outputs.version }}
+          path: windows/dist/*
+
+      - name: Attach artifacts to GitHub Release
+        if: steps.ver.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ steps.ver.outputs.tag }}"
+          gh release upload $tag windows/dist/* --clobber

@@ -1,0 +1,54 @@
+[package]
+name = "govorun"
+version = "1.1.0"
+edition = "2024"
+description = "Говорун — локальная голосовая диктовка на базе tinyasr"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "Govorun"
+path = "src/main.rs"
+
+[dependencies]
+tinyasr = { path = "../vendor/tinyasr" }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.31"
+cpal = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+flate2 = "1"
+sha1 = "0.10"
+hex = "0.4"
+url = "2"
+dirs = "5"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.20"
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

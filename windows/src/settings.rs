@@ -1,0 +1,569 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TriggerMode {
+    Hold,
+    Toggle,
+}
+
+impl Default for TriggerMode {
+    fn default() -> Self {
+        Self::Hold
+    }
+}
+
+impl TriggerMode {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Hold => "Удержание",
+            Self::Toggle => "Нажатие (вкл/выкл)",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Hold => "Держите клавишу, пока говорите. Отпустите — текст вставится.",
+            Self::Toggle => "Нажмите один раз, чтобы начать, и ещё раз — чтобы остановить.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HudPosition {
+    Top,
+    Bottom,
+    Off,
+}
+
+impl Default for HudPosition {
+    fn default() -> Self {
+        Self::Top
+    }
+}
+
+impl HudPosition {
+    pub fn all() -> &'static [Self] {
+        &[Self::Top, Self::Bottom, Self::Off]
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Top => "Сверху",
+            Self::Bottom => "Снизу",
+            Self::Off => "Выкл.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HudAnimationStyle {
+    Flow,
+    Aurora,
+    Spectrum,
+    Pulse,
+    Dots,
+}
+
+impl Default for HudAnimationStyle {
+    fn default() -> Self {
+        Self::Flow
+    }
+}
+
+impl HudAnimationStyle {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Flow,
+            Self::Aurora,
+            Self::Spectrum,
+            Self::Pulse,
+            Self::Dots,
+        ]
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Flow => "Поток",
+            Self::Aurora => "Аврора",
+            Self::Spectrum => "Спектр",
+            Self::Pulse => "Пульс",
+            Self::Dots => "Волна",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::Flow => "Шёлковая волна",
+            Self::Aurora => "Сияние по краю",
+            Self::Spectrum => "Тонкий эквалайзер",
+            Self::Pulse => "Светящийся пульс",
+            Self::Dots => "Скользящий световой луч",
+        }
+    }
+}
+
+/// Windows Virtual-Key based hotkey specification.
+/// Supports both single modifier keys (e.g. Right Alt = VK_RMENU 0xA5, Right Ctrl = VK_RCONTROL 0xA3)
+/// and key combinations (e.g. Ctrl + Shift + Space).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeySpec {
+    pub vk_code: u32,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub win: bool,
+    #[serde(default)]
+    pub is_modifier_only: bool,
+}
+
+impl Default for HotkeySpec {
+    fn default() -> Self {
+        Self::right_alt()
+    }
+}
+
+impl HotkeySpec {
+    pub const VK_RMENU: u32 = 0xA5; // Right Alt (AltGr)
+    pub const VK_LMENU: u32 = 0xA4; // Left Alt
+    pub const VK_RCONTROL: u32 = 0xA3; // Right Ctrl
+    pub const VK_LCONTROL: u32 = 0xA2; // Left Ctrl
+    pub const VK_RSHIFT: u32 = 0xA1;
+    pub const VK_LSHIFT: u32 = 0xA0;
+    pub const VK_LWIN: u32 = 0x5B;
+    pub const VK_RWIN: u32 = 0x5C;
+    pub const VK_SPACE: u32 = 0x20;
+    pub const VK_CAPITAL: u32 = 0x14;
+    pub const VK_PAUSE: u32 = 0x13;
+    pub const VK_SCROLL: u32 = 0x91;
+
+    pub fn right_alt() -> Self {
+        Self {
+            vk_code: Self::VK_RMENU,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            win: false,
+            is_modifier_only: true,
+        }
+    }
+
+    pub fn right_ctrl() -> Self {
+        Self {
+            vk_code: Self::VK_RCONTROL,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            win: false,
+            is_modifier_only: true,
+        }
+    }
+
+    pub fn ctrl_shift_space() -> Self {
+        Self {
+            vk_code: Self::VK_SPACE,
+            ctrl: true,
+            alt: false,
+            shift: true,
+            win: false,
+            is_modifier_only: false,
+        }
+    }
+
+    pub fn alt_space() -> Self {
+        Self {
+            vk_code: Self::VK_SPACE,
+            ctrl: false,
+            alt: true,
+            shift: false,
+            win: false,
+            is_modifier_only: false,
+        }
+    }
+
+    pub fn f9() -> Self {
+        Self {
+            vk_code: 0x78, // VK_F9
+            ctrl: false,
+            alt: false,
+            shift: false,
+            win: false,
+            is_modifier_only: false,
+        }
+    }
+
+    pub fn presets() -> Vec<(&'static str, Self)> {
+        vec![
+            ("Правый Alt", Self::right_alt()),
+            ("Правый Ctrl", Self::right_ctrl()),
+            ("Ctrl + Shift + Пробел", Self::ctrl_shift_space()),
+            ("Alt + Пробел", Self::alt_space()),
+            ("F9", Self::f9()),
+        ]
+    }
+
+    pub fn is_modifier_vk(vk: u32) -> bool {
+        matches!(
+            vk,
+            Self::VK_LCONTROL
+                | Self::VK_RCONTROL
+                | Self::VK_LMENU
+                | Self::VK_RMENU
+                | Self::VK_LSHIFT
+                | Self::VK_RSHIFT
+                | Self::VK_LWIN
+                | Self::VK_RWIN
+        )
+    }
+
+    pub fn display_name(&self) -> String {
+        if self.is_modifier_only {
+            return vk_display_name(self.vk_code);
+        }
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.alt {
+            parts.push("Alt".to_string());
+        }
+        if self.shift {
+            parts.push("Shift".to_string());
+        }
+        if self.win {
+            parts.push("Win".to_string());
+        }
+        parts.push(vk_display_name(self.vk_code));
+        parts.join(" + ")
+    }
+
+    pub fn short_badge(&self) -> String {
+        if self.is_modifier_only {
+            return match self.vk_code {
+                Self::VK_RMENU => "RAlt".into(),
+                Self::VK_LMENU => "LAlt".into(),
+                Self::VK_RCONTROL => "RCtrl".into(),
+                Self::VK_LCONTROL => "LCtrl".into(),
+                Self::VK_RSHIFT => "RShift".into(),
+                Self::VK_LSHIFT => "LShift".into(),
+                Self::VK_LWIN => "LWin".into(),
+                Self::VK_RWIN => "RWin".into(),
+                _ => vk_display_name(self.vk_code),
+            };
+        }
+        self.display_name()
+    }
+}
+
+pub fn vk_display_name(vk: u32) -> String {
+    match vk {
+        0xA5 => "Правый Alt".into(),
+        0xA4 => "Левый Alt".into(),
+        0xA3 => "Правый Ctrl".into(),
+        0xA2 => "Левый Ctrl".into(),
+        0xA1 => "Правый Shift".into(),
+        0xA0 => "Левый Shift".into(),
+        0x5B => "Левый Win".into(),
+        0x5C => "Правый Win".into(),
+        0x20 => "Пробел".into(),
+        0x14 => "Caps Lock".into(),
+        0x13 => "Pause".into(),
+        0x91 => "Scroll Lock".into(),
+        0x09 => "Tab".into(),
+        0x0D => "Enter".into(),
+        0x08 => "Backspace".into(),
+        0x2D => "Insert".into(),
+        0x2E => "Delete".into(),
+        0x24 => "Home".into(),
+        0x23 => "End".into(),
+        0x21 => "Page Up".into(),
+        0x22 => "Page Down".into(),
+        0xC0 => "~ / Ё".into(),
+        0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
+        0x60..=0x69 => format!("Num {}", vk - 0x60),
+        _ => format!("VK 0x{vk:02X}"),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageChoice {
+    pub code: String,
+    pub title: String,
+    pub short_title: String,
+}
+
+impl LanguageChoice {
+    pub fn choices(available_langs: &[String]) -> Vec<Self> {
+        let mut result = Vec::new();
+        if available_langs.len() > 1 {
+            result.push(Self {
+                code: String::new(),
+                title: format!("Авто ({})", available_langs.join(", ")),
+                short_title: "Авто".into(),
+            });
+        }
+        let has_ru = available_langs.iter().any(|l| l.eq_ignore_ascii_case("ru"));
+        let has_en = available_langs.iter().any(|l| l.eq_ignore_ascii_case("en"));
+        if has_ru && has_en && available_langs.len() > 2 {
+            result.push(Self {
+                code: "ru,en".into(),
+                title: "Русский + English (автоопределение)".into(),
+                short_title: "RU + EN".into(),
+            });
+        }
+        for lang in available_langs {
+            result.push(Self {
+                code: lang.clone(),
+                title: Self::display_name(lang),
+                short_title: lang.to_uppercase(),
+            });
+        }
+        if result.is_empty() {
+            result.push(Self {
+                code: "ru".into(),
+                title: "Русский".into(),
+                short_title: "RU".into(),
+            });
+        }
+        result
+    }
+
+    pub fn display_name(code: &str) -> String {
+        match code.to_lowercase().as_str() {
+            "ru" => "Русский (быстрее всего)".into(),
+            "en" => "English".into(),
+            "uk" => "Українська".into(),
+            "es" => "Español".into(),
+            "it" => "Italiano".into(),
+            "pt" => "Português".into(),
+            "fr" => "Français".into(),
+            "de" => "Deutsch".into(),
+            "pl" => "Polski".into(),
+            "cs" => "Čeština".into(),
+            "sk" => "Slovenčina".into(),
+            "tr" => "Türkçe".into(),
+            "az" => "Azərbaycanca".into(),
+            "zh" => "Китайский (中文)".into(),
+            "ar" => "Арабский (العربية)".into(),
+            "fa" => "Персидский (فارسی)".into(),
+            "uz" | "uz_latin" | "uz_cyrillic" => format!("Узбекский ({code})"),
+            "id" => "Индонезийский".into(),
+            "ms" => "Малайский".into(),
+            "hi" => "Хинди".into(),
+            "mr" => "Маратхи".into(),
+            "ur" => "Урду".into(),
+            "km" => "Кхмерский".into(),
+            _ => code.to_uppercase(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementRule {
+    #[serde(default = "Uuid::new_v4")]
+    pub id: Uuid,
+    pub from: String,
+    pub to: String,
+    #[serde(default = "default_true")]
+    pub case_insensitive: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl ReplacementRule {
+    pub fn new(from: impl Into<String>, to: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            from: from.into(),
+            to: to.into(),
+            case_insensitive: true,
+            enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DictationRecord {
+    #[serde(default = "Uuid::new_v4")]
+    pub id: Uuid,
+    #[serde(default = "Utc::now")]
+    pub created_at: DateTime<Utc>,
+    pub text: String,
+    pub language: String,
+    pub audio_duration_sec: f64,
+    pub recognition_time_ms: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_active_model() -> String {
+    "en-ru-uk".into()
+}
+
+fn default_language() -> String {
+    "ru".into()
+}
+
+fn default_beam_width() -> usize {
+    4
+}
+
+fn default_replacements() -> Vec<ReplacementRule> {
+    vec![
+        ReplacementRule::new("гитеа", "Gitea"),
+        ReplacementRule::new("юнифай", "UniFi"),
+        ReplacementRule::new("антигравити", "Antigravity"),
+        ReplacementRule::new("гитхаб", "GitHub"),
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSettings {
+    #[serde(default)]
+    pub hotkey: HotkeySpec,
+    #[serde(default)]
+    pub trigger_mode: TriggerMode,
+    #[serde(default = "default_active_model")]
+    pub active_model_id: String,
+    #[serde(default = "default_language")]
+    pub language_code: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub preferred_mic_name: String,
+    #[serde(default = "default_true")]
+    pub play_sounds: bool,
+    #[serde(default = "default_true")]
+    pub restore_clipboard: bool,
+    #[serde(default)]
+    pub copy_only: bool,
+    #[serde(default)]
+    pub hud_position: HudPosition,
+    #[serde(default)]
+    pub hud_animation: HudAnimationStyle,
+    #[serde(default = "default_true")]
+    pub append_trailing_space: bool,
+    #[serde(default = "default_beam_width")]
+    pub beam_width: usize,
+    #[serde(default = "default_replacements")]
+    pub replacements: Vec<ReplacementRule>,
+}
+
+impl Default for StoredSettings {
+    fn default() -> Self {
+        Self {
+            hotkey: HotkeySpec::default(),
+            trigger_mode: TriggerMode::default(),
+            active_model_id: default_active_model(),
+            language_code: default_language(),
+            auto_check_updates: true,
+            preferred_mic_name: String::new(),
+            play_sounds: true,
+            restore_clipboard: true,
+            copy_only: false,
+            hud_position: HudPosition::default(),
+            hud_animation: HudAnimationStyle::default(),
+            append_trailing_space: true,
+            beam_width: default_beam_width(),
+            replacements: default_replacements(),
+        }
+    }
+}
+
+pub fn app_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Govorun")
+}
+
+pub struct SettingsStore {
+    pub settings: StoredSettings,
+    pub history: Vec<DictationRecord>,
+    settings_path: PathBuf,
+    history_path: PathBuf,
+    max_history: usize,
+}
+
+impl SettingsStore {
+    pub fn load() -> Self {
+        let dir = app_data_dir();
+        let _ = fs::create_dir_all(&dir);
+        let settings_path = dir.join("settings.json");
+        let history_path = dir.join("history.json");
+
+        let settings = fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<StoredSettings>(&s).ok())
+            .unwrap_or_default();
+
+        let history = fs::read_to_string(&history_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<DictationRecord>>(&s).ok())
+            .unwrap_or_default();
+
+        Self {
+            settings,
+            history,
+            settings_path,
+            history_path,
+            max_history: 100,
+        }
+    }
+
+    pub fn save_settings(&self) {
+        if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
+            let _ = atomic_write(&self.settings_path, json.as_bytes());
+        }
+    }
+
+    pub fn add_record(&mut self, record: DictationRecord) {
+        self.history.insert(0, record);
+        if self.history.len() > self.max_history {
+            self.history.truncate(self.max_history);
+        }
+        self.save_history();
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.save_history();
+    }
+
+    fn save_history(&self) {
+        if let Ok(json) = serde_json::to_string_pretty(&self.history) {
+            let _ = atomic_write(&self.history_path, json.as_bytes());
+        }
+    }
+}
+
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}", Uuid::new_v4().simple()));
+    fs::write(&tmp, bytes)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        // On Windows, rename fails if target exists; remove and retry cleanly
+        let _ = fs::remove_file(path);
+        if let Err(e2) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e2.kind().into());
+        }
+        let _ = e;
+    }
+    Ok(())
+}
