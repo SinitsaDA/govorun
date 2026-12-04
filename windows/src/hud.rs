@@ -378,7 +378,7 @@ mod win_hud {
                     ReleaseDC(ptr::null_mut(), screen_dc);
                     return;
                 }
-                let old_obj = SelectObject(mem_dc, hbitmap);
+                let _old_obj = SelectObject(mem_dc, hbitmap);
 
                 let mut visible = false;
                 let mut frame_buf = vec![0u8; HUD_W * HUD_H * 4];
@@ -474,7 +474,7 @@ mod win_hud {
 
                 #[allow(unreachable_code)]
                 {
-                    SelectObject(mem_dc, old_obj);
+                    SelectObject(mem_dc, _old_obj);
                     DeleteObject(hbitmap);
                     DeleteDC(mem_dc);
                     ReleaseDC(ptr::null_mut(), screen_dc);
