@@ -1,5 +1,10 @@
 # История изменений
 
+## 2026-12-17 (Android v2.1.1 — исправление падения при запуске с включённой плавающей кнопкой)
+- Исправлен критический вылет `IllegalStateException: ViewTreeLifecycleOwner not found from DraggableOverlayContainer` в `GovorunAccessibilityService.kt` (воспроизведён и подтверждён по `logcat` на Samsung S25 Ultra):
+  - привязка `ViewTreeLifecycleOwner` / `ViewTreeViewModelStoreOwner` / `ViewTreeSavedStateRegistryOwner` добавлена непосредственно на корневой контейнер окна `DraggableOverlayContainer` (Jetpack Compose ищет владельца жизненного цикла у корневого `View` окна `WindowManager`);
+  - переходы `LifecycleRegistry` в `GovorunAccessibilityService` и `GovorunImeService` переведены на безопасную установку `currentState`, исключающую ошибки при быстрых переподключениях.
+
 ## 2026-12-17 (Govorun v2.1.0 — анимация DotScope как в Telegram Dictator и живая печать прямо в активное поле)
 - **Новый стиль анимации «Осциллограф (Dictator)» (DotScope 43×9)** на Windows (`windows/src/hud.rs`), macOS (`Sources/Govorun/UI/RecordingHUDPanel.swift`) и Android (`android/.../ui/components/VoiceWaveCanvas.kt`), выбран по умолчанию:
   - матрица светящихся точек `43 × 9` внутри тёмной капсулы со стеклянной кромкой;

@@ -172,8 +172,9 @@ class GovorunAccessibilityService :
         super.onServiceConnected()
         isServiceRunning = true
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        runCatching {
+            lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        }
 
         serviceScope.launch {
             app.ensureEngineReady()
@@ -212,9 +213,9 @@ class GovorunAccessibilityService :
         }
         detachOverlay()
         serviceScope.cancel()
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        runCatching {
+            lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+        }
         store.clear()
         super.onDestroy()
     }
@@ -382,6 +383,9 @@ class GovorunAccessibilityService :
         }
 
         val container = DraggableOverlayContainer().apply {
+            setViewTreeLifecycleOwner(this@GovorunAccessibilityService)
+            setViewTreeViewModelStoreOwner(this@GovorunAccessibilityService)
+            setViewTreeSavedStateRegistryOwner(this@GovorunAccessibilityService)
             addView(
                 composeView,
                 FrameLayout.LayoutParams(

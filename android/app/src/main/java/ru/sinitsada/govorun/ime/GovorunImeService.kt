@@ -258,8 +258,7 @@ class GovorunImeService :
 
     override fun onWindowShown() {
         super.onWindowShown()
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        runCatching { lifecycleRegistry.currentState = Lifecycle.State.RESUMED }
         refreshSystemNightMode(resources.configuration)
         refreshMicPermission()
     }
@@ -270,8 +269,7 @@ class GovorunImeService :
         if (voiceState.value == VoicePanelState.RECORDING) {
             cancelVoiceDictation()
         }
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        runCatching { lifecycleRegistry.currentState = Lifecycle.State.CREATED }
     }
 
     override fun onUpdateSelection(
@@ -290,7 +288,7 @@ class GovorunImeService :
         stopBackspaceRepeat()
         serviceScope.launch { app.engine.cancelLiveSession() }
         serviceScope.cancel()
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        runCatching { lifecycleRegistry.currentState = Lifecycle.State.DESTROYED }
         store.clear()
         super.onDestroy()
     }

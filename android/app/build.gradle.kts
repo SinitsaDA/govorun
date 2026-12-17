@@ -15,8 +15,8 @@ android {
         applicationId = "ru.sinitsada.govorun"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 11
-        versionName = (project.findProperty("versionName") as String?) ?: "2.1.0"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 12
+        versionName = (project.findProperty("versionName") as String?) ?: "2.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
