@@ -8,6 +8,7 @@ on:
       - '.github/workflows/release-windows.yml'
     tags:
       - 'v*'
+      - 'windows-v*'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -39,7 +40,7 @@ jobs:
             $tag = "${{ github.ref_name }}"
           }
           if ($tag) {
-            $v = $tag.TrimStart('v')
+            $v = $tag -replace '^(windows-)?v', ''
           } else {
             $cargo = Get-Content windows/Cargo.toml -Raw
             if ($cargo -match 'version\s*=\s*"([^"]+)"') {
