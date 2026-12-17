@@ -589,15 +589,22 @@ impl ModelManager {
         self.save_manifest();
     }
 
+    fn build_https_agent(connect_secs: u64, total_secs: u64) -> Result<ureq::Agent, String> {
+        let connector = native_tls::TlsConnector::new()
+            .map_err(|e| format!("Не удалось инициализировать HTTPS (TLS): {e}"))?;
+        Ok(ureq::AgentBuilder::new()
+            .tls_connector(std::sync::Arc::new(connector))
+            .timeout_connect(Duration::from_secs(connect_secs))
+            .timeout(Duration::from_secs(total_secs))
+            .user_agent(USER_AGENT)
+            .build())
+    }
+
     /// Blocking network check (call from a background thread).
     pub fn fetch_updates_blocking(
         built_commit: Option<String>,
     ) -> Result<CheckUpdatesOutcome, String> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .user_agent(USER_AGENT)
-            .build();
+        let agent = Self::build_https_agent(10, 20)?;
 
         let resp = agent
             .get("https://api.github.com/repos/dkaraush/tinyasr/contents/models")
@@ -760,11 +767,7 @@ impl ModelManager {
 
         on_progress(0.05);
 
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(15))
-            .timeout(Duration::from_secs(180))
-            .user_agent(USER_AGENT)
-            .build();
+        let agent = Self::build_https_agent(15, 180)?;
 
         let resp = agent
             .get(&model.download_url)
@@ -953,5 +956,11 @@ mod tests {
         assert!(is_newer_version("2.0.0", "1.9.9"));
         assert!(!is_newer_version("1.3.0", "1.3.0"));
         assert!(!is_newer_version("1.2.9", "1.3.0"));
+    }
+
+    #[test]
+    fn builds_https_agent_with_tls_connector() {
+        let agent = ModelManager::build_https_agent(5, 5);
+        assert!(agent.is_ok(), "TLS connector must initialize cleanly");
     }
 }

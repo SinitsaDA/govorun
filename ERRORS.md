@@ -1,5 +1,10 @@
 # Ошибки и решения
 
+## 2026-12-17 — Windows v1.3.0: проверка обновлений и скачивание языков падали с ошибкой `no TLS backend is configured`
+- **Симптом:** при нажатии «Проверить обновления» на вкладке «Языки» на Windows появлялась ошибка `Unknown Scheme: cannot make HTTPS request because no TLS backend is configured`.
+- **Причина:** в `windows/Cargo.toml` использовался `ureq 2` с `default-features = false, features = ["native-tls", "json"]`. В `ureq 2.x` фича `native-tls` лишь включает метод `.tls_connector(...)`, но не создаёт TLS-коннектор по умолчанию — без явной передачи `native_tls::TlsConnector::new()` все HTTPS-запросы отклонялись.
+- **Решение (Windows v1.3.1):** добавлен `native-tls = "0.2"` и хелпер `ModelManager::build_https_agent()` с `TlsConnector::new()` (системный Windows SChannel) для проверки обновлений и скачивания языковых моделей, плюс unit-тест инициализации TLS.
+
 ## 2026-12-17 — Windows v1.2.0: клик мышкой по плавающей кнопке не запускал диктовку и не сохранял перетаскивание
 - **Симптом:** плавающая кнопка на Windows `v1.2.0` отображалась и загоралась красным при нажатии горячей клавиши, но при клике мышкой по самой кнопке диктовка не запускалась (в `govorun.log` не было ни одной записи `Floating button clicked`), а позиция перетаскивания не сохранялась (`floating_button_x/y: null`).
 - **Причина (найдена совместно с Codex и подтверждена на Windows 11 тестом `CaptureProbe`):** в `windows/src/floating_button.rs` обработчик `WM_LBUTTONUP` вызывал `ReleaseCapture()` *до* чтения флага `d.pressed`. В Win32 `ReleaseCapture()` синхронно (прямо внутри вызова) отправляет окну `WM_CAPTURECHANGED`, который сбрасывал `d.pressed = false` и `d.dragged = false`. После возврата из `ReleaseCapture()` проверка `if d.pressed` всегда оказывалась ложной — 100% кликов и завершений перетаскивания молча отбрасывались.

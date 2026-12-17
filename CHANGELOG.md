@@ -1,5 +1,8 @@
 # История изменений
 
+## 2026-12-17 (Windows v1.3.1 — исправление HTTPS/TLS при проверке обновлений и загрузке языков)
+- Исправлена ошибка `cannot make HTTPS request because no TLS backend is configured` в `windows/src/model_manager.rs`: в `ureq::AgentBuilder` явно подключён системный TLS-коннектор Windows (`native_tls::TlsConnector::new()` через SChannel) для проверки обновлений, каталога языков и скачивания моделей; добавлен unit-тест инициализации TLS.
+
 ## 2026-12-17 (Windows v1.3.0, macOS v1.3.0, Android v1.5.0 — умная обработка текста, голосовые шаблоны, живые настройки и синхронизация словаря)
 - **Единая умная обработка текста на всех трёх платформах** (`windows/src/replacements.rs`, `Sources/Govorun/Services/TextInserter.swift`, `android/.../data/TextProcessor.kt`):
   - **голосовые шаблоны (сниппеты):** короткая кодовая фраза (например «моя почта» или «реквизиты») разворачивается в готовый многострочный текст;
