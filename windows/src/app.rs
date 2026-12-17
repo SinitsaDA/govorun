@@ -1,6 +1,7 @@
 use crate::audio::AudioRecorder;
 use crate::autostart;
 use crate::clipboard;
+use crate::diag;
 use crate::engine::{LoadedEngineMeta, TinyAsrEngine};
 use crate::hotkey::{HotkeyEvent, HotkeyMonitor};
 use crate::hud::HudController;
@@ -100,6 +101,8 @@ pub struct GovorunApp {
     should_quit: Arc<AtomicBool>,
     hwnd_raw: Arc<AtomicIsize>,
     _tray: Option<TrayController>,
+    synced_tray_status: String,
+    synced_tray_recording: bool,
     active_tab: SettingsTab,
     new_rule_from: String,
     new_rule_to: String,
@@ -203,6 +206,8 @@ impl GovorunApp {
             should_quit,
             hwnd_raw,
             _tray: tray,
+            synced_tray_status: String::new(),
+            synced_tray_recording: false,
             active_tab: SettingsTab::General,
             new_rule_from: String::new(),
             new_rule_to: String::new(),
@@ -212,11 +217,6 @@ impl GovorunApp {
         }
     }
 
-    fn sync_tray_if_needed(&self, st: &SharedUiState) {
-        if let Some(tray) = &self._tray {
-            tray.set_status(&st.last_tray_status, st.last_tray_recording);
-        }
-    }
 }
 
 impl eframe::App for GovorunApp {
@@ -235,13 +235,23 @@ impl eframe::App for GovorunApp {
             }
         }
 
-        let snap = {
+        let (snap, tray_status, tray_rec) = {
             let Ok(guard) = self.shared.lock() else {
                 return;
             };
-            self.sync_tray_if_needed(&guard);
-            UiSnapshot::from(&*guard)
+            (
+                UiSnapshot::from(&*guard),
+                guard.last_tray_status.clone(),
+                guard.last_tray_recording,
+            )
         };
+        if self.synced_tray_status != tray_status || self.synced_tray_recording != tray_rec {
+            if let Some(tray) = &self._tray {
+                tray.set_status(&tray_status, tray_rec);
+            }
+            self.synced_tray_status = tray_status;
+            self.synced_tray_recording = tray_rec;
+        }
 
         // Top header bar
         egui::TopBottomPanel::top("header_bar")
@@ -564,6 +574,56 @@ impl GovorunApp {
                 .size(11.5)
                 .color(egui::Color32::from_rgb(130, 140, 160)),
             );
+        });
+
+        ui.add_space(12.0);
+        section_title(ui, "Диагностика");
+        card_frame(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Копировать лог").clicked() {
+                    let lines = diag::recent_lines().join("\r\n");
+                    clipboard::copy_to_clipboard(&lines);
+                }
+                #[cfg(windows)]
+                if ui.button("Открыть папку лога").clicked() {
+                    let p = diag::log_path();
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(format!("/select,{}", p.display()))
+                        .spawn();
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Подсказка: в окнах, запущенных от имени Администратора, Windows блокирует вставку без прав админа.",
+                    )
+                    .size(11.0)
+                    .color(egui::Color32::from_rgb(135, 145, 165)),
+                );
+            });
+            ui.add_space(6.0);
+            let lines = diag::recent_lines();
+            let tail: String = lines
+                .iter()
+                .rev()
+                .take(12)
+                .rev()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            egui::ScrollArea::vertical()
+                .id_salt("diag_log_scroll")
+                .max_height(110.0)
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(if tail.is_empty() {
+                            "Лог пока пуст"
+                        } else {
+                            &tail
+                        })
+                        .monospace()
+                        .size(11.0)
+                        .color(egui::Color32::from_rgb(165, 180, 200)),
+                    );
+                });
         });
 
         if changed {
@@ -1119,13 +1179,11 @@ fn spawn_core_worker(
             let hud = HudController::new(store.settings.hud_position, store.settings.hud_animation);
 
             let tx_hk = cmd_tx.clone();
-            let ctx_hk = egui_ctx.clone();
             let hotkey = HotkeyMonitor::start(
                 store.settings.hotkey.clone(),
                 store.settings.trigger_mode,
                 move |ev| {
                     let _ = tx_hk.send(CoreCommand::Hotkey(ev));
-                    ctx_hk.request_repaint();
                 },
             );
 
@@ -1216,14 +1274,27 @@ fn spawn_core_worker(
                     return;
                 }
                 hotkey.set_recording(false);
-                let samples = recorder.stop_and_collect();
+                let (samples, peak_level) = recorder.stop_and_collect();
                 let duration_sec = samples.len() as f64 / 16_000.0;
 
-                if duration_sec < 0.22 {
+                if duration_sec < 0.15 {
                     *phase = DictationPhase::Idle;
                     hud.hide();
-                    update_ui(shared, phase, "Готов".into(), "готов".into(), ctx);
+                    diag::log(format!("Recording too short ({duration_sec:.2}s), ignored"));
+                    update_ui(
+                        shared,
+                        phase,
+                        format!("Слишком короткая запись ({duration_sec:.2} с) — удерживайте клавишу во время речи"),
+                        "готов".into(),
+                        ctx,
+                    );
                     return;
+                }
+
+                if peak_level < 0.004 {
+                    diag::log(format!(
+                        "WARN: captured audio is nearly silent (peak_level={peak_level:.4}) — check selected mic / Windows privacy"
+                    ));
                 }
 
                 if cfg.play_sounds {
@@ -1288,7 +1359,9 @@ fn spawn_core_worker(
                             );
                         }
                     }
-                    CoreCommand::Hotkey(ev) => match ev {
+                    CoreCommand::Hotkey(ev) => {
+                        diag::log(format!("Hotkey event: {ev:?} (phase={phase:?})"));
+                        match ev {
                         HotkeyEvent::TriggerDown => match store.settings.trigger_mode {
                             TriggerMode::Hold => {
                                 if phase == DictationPhase::Idle {
@@ -1374,7 +1447,8 @@ fn spawn_core_worker(
                             }
                             egui_ctx.request_repaint();
                         }
-                    },
+                    }
+                    }
                     CoreCommand::ApplySettings(new_settings) => {
                         let model_changed =
                             new_settings.active_model_id != store.settings.active_model_id;
@@ -1449,6 +1523,10 @@ fn spawn_core_worker(
                                 store.save_settings();
                             }
                             let langs = meta.available_languages.join(", ");
+                            diag::log(format!(
+                                "Engine ready: model={}, langs=[{}], threads={}",
+                                meta.model_id, langs, meta.threads
+                            ));
                             if let Ok(mut st) = shared.lock() {
                                 st.available_languages = meta.available_languages;
                                 st.settings = store.settings.clone();
@@ -1510,6 +1588,12 @@ fn spawn_core_worker(
                                         st.history = store.history.clone();
                                     }
 
+                                    diag::log(format!(
+                                        "Transcribed ({}ms, {}): {} chars",
+                                        tr.elapsed_ms,
+                                        tr.detected_language,
+                                        text.chars().count()
+                                    ));
                                     clipboard::insert_text(
                                         &text,
                                         store.settings.copy_only,

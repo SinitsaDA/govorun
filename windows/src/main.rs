@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod autostart;
 mod clipboard;
+mod diag;
 mod engine;
 mod hotkey;
 mod hud;
@@ -34,6 +35,11 @@ fn main() -> eframe::Result<()> {
     };
 
     let start_minimized = std::env::args().any(|a| a == "--minimized");
+    diag::log(format!(
+        "Govorun v{} ({}) starting (minimized={start_minimized})",
+        env!("CARGO_PKG_VERSION"),
+        autostart::arch_label()
+    ));
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(win_util::SETTINGS_WINDOW_TITLE)

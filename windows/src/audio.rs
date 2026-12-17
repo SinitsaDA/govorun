@@ -1,3 +1,4 @@
+use crate::diag;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,7 @@ struct CaptureBuffer {
     resample_pos: f64,
     prev_mono: Option<f32>,
     smoothed_level: f32,
+    peak_level: f32,
 }
 
 impl CaptureBuffer {
@@ -22,6 +24,7 @@ impl CaptureBuffer {
             resample_pos: 0.0,
             prev_mono: None,
             smoothed_level: 0.0,
+            peak_level: 0.0,
         }
     }
 
@@ -74,6 +77,9 @@ impl CaptureBuffer {
         // Map typical voice RMS (~0.01..0.25) to visually expressive [0..1]
         let normalized = (rms * 5.2).clamp(0.0, 1.0);
         self.smoothed_level = self.smoothed_level * 0.62 + normalized * 0.38;
+        if normalized > self.peak_level {
+            self.peak_level = normalized;
+        }
         self.smoothed_level
     }
 }
@@ -131,6 +137,7 @@ impl AudioRecorder {
         }
         .ok_or_else(|| "Не найден микрофон. Подключите микрофон и повторите попытку.".to_string())?;
 
+        let dev_name = device.name().unwrap_or_else(|_| "unknown".into());
         let default_cfg = device
             .default_input_config()
             .map_err(|e| format!("Не удалось получить конфигурацию микрофона: {e}"))?;
@@ -140,11 +147,15 @@ impl AudioRecorder {
         let sample_format = default_cfg.sample_format();
         let config: cpal::StreamConfig = default_cfg.into();
 
+        diag::log(format!(
+            "Audio start: mic='{dev_name}', rate={sample_rate}Hz, ch={channels}, fmt={sample_format:?}"
+        ));
+
         let buffer = Arc::new(Mutex::new(CaptureBuffer::new(sample_rate, channels)));
         self.buffer = buffer.clone();
 
         let err_fn = |err| {
-            eprintln!("Audio input stream error: {err}");
+            diag::log(format!("ERROR: Audio input stream error: {err}"));
         };
 
         let stream = match sample_format {
@@ -163,6 +174,22 @@ impl AudioRecorder {
                     None,
                 )
             }
+            SampleFormat::F64 => {
+                let buf = buffer.clone();
+                let cb = on_level.clone();
+                device.build_input_stream(
+                    &config,
+                    move |data: &[f64], _| {
+                        let floats: Vec<f32> = data.iter().map(|&s| s as f32).collect();
+                        if let Ok(mut guard) = buf.lock() {
+                            let level = guard.push_interleaved(&floats);
+                            cb(level);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
             SampleFormat::I16 => {
                 let buf = buffer.clone();
                 let cb = on_level.clone();
@@ -171,6 +198,40 @@ impl AudioRecorder {
                     move |data: &[i16], _| {
                         let floats: Vec<f32> =
                             data.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
+                        if let Ok(mut guard) = buf.lock() {
+                            let level = guard.push_interleaved(&floats);
+                            cb(level);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::I32 => {
+                let buf = buffer.clone();
+                let cb = on_level.clone();
+                device.build_input_stream(
+                    &config,
+                    move |data: &[i32], _| {
+                        let floats: Vec<f32> =
+                            data.iter().map(|&s| s as f32 / i32::MAX as f32).collect();
+                        if let Ok(mut guard) = buf.lock() {
+                            let level = guard.push_interleaved(&floats);
+                            cb(level);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::I8 => {
+                let buf = buffer.clone();
+                let cb = on_level.clone();
+                device.build_input_stream(
+                    &config,
+                    move |data: &[i8], _| {
+                        let floats: Vec<f32> =
+                            data.iter().map(|&s| s as f32 / i8::MAX as f32).collect();
                         if let Ok(mut guard) = buf.lock() {
                             let level = guard.push_interleaved(&floats);
                             cb(level);
@@ -199,6 +260,44 @@ impl AudioRecorder {
                     None,
                 )
             }
+            SampleFormat::U32 => {
+                let buf = buffer.clone();
+                let cb = on_level.clone();
+                device.build_input_stream(
+                    &config,
+                    move |data: &[u32], _| {
+                        let floats: Vec<f32> = data
+                            .iter()
+                            .map(|&s| (s as f64 - 2_147_483_648.0) as f32 / 2_147_483_648.0)
+                            .collect();
+                        if let Ok(mut guard) = buf.lock() {
+                            let level = guard.push_interleaved(&floats);
+                            cb(level);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::U8 => {
+                let buf = buffer.clone();
+                let cb = on_level.clone();
+                device.build_input_stream(
+                    &config,
+                    move |data: &[u8], _| {
+                        let floats: Vec<f32> = data
+                            .iter()
+                            .map(|&s| (s as f32 - 128.0) / 128.0)
+                            .collect();
+                        if let Ok(mut guard) = buf.lock() {
+                            let level = guard.push_interleaved(&floats);
+                            cb(level);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
             other => {
                 return Err(format!("Неподдерживаемый формат аудио микрофона: {other:?}"));
             }
@@ -213,12 +312,20 @@ impl AudioRecorder {
         Ok(())
     }
 
-    pub fn stop_and_collect(&mut self) -> Vec<f32> {
+    pub fn stop_and_collect(&mut self) -> (Vec<f32>, f32) {
         self.stream.take();
         if let Ok(mut guard) = self.buffer.lock() {
-            std::mem::take(&mut guard.samples)
+            let peak = guard.peak_level;
+            let samples = std::mem::take(&mut guard.samples);
+            diag::log(format!(
+                "Audio stop: {} samples ({:.2}s), peak_level={:.2}",
+                samples.len(),
+                samples.len() as f64 / 16_000.0,
+                peak
+            ));
+            (samples, peak)
         } else {
-            Vec::new()
+            (Vec::new(), 0.0)
         }
     }
 

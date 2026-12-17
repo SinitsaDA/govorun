@@ -1,5 +1,6 @@
 use crate::settings::{HotkeySpec, TriggerMode};
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum HotkeyEvent {
     TriggerDown,
@@ -11,13 +12,18 @@ pub enum HotkeyEvent {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::diag;
+    use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, Sender};
     use std::sync::{Mutex, OnceLock};
     use std::thread;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
-        VK_RWIN,
+        GetAsyncKeyState, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
+        VK_RMENU, VK_RSHIFT, VK_RWIN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW,
@@ -31,18 +37,8 @@ mod imp {
         capture_mode: bool,
         is_recording: bool,
         trigger_held: bool,
-        // Track currently held modifiers inside hook for reliability
-        lctrl: bool,
-        rctrl: bool,
-        lalt: bool,
-        ralt: bool,
-        lshift: bool,
-        rshift: bool,
-        lwin: bool,
-        rwin: bool,
-        // For capturing single modifier press-and-release
+        last_trigger_down: Option<Instant>,
         capture_pending_modifier: Option<u32>,
-        callback: Option<Box<dyn Fn(HotkeyEvent) + Send + Sync>>,
     }
 
     impl Default for HookState {
@@ -53,62 +49,52 @@ mod imp {
                 capture_mode: false,
                 is_recording: false,
                 trigger_held: false,
-                lctrl: false,
-                rctrl: false,
-                lalt: false,
-                ralt: false,
-                lshift: false,
-                rshift: false,
-                lwin: false,
-                rwin: false,
+                last_trigger_down: None,
                 capture_pending_modifier: None,
-                callback: None,
-            }
-        }
-    }
-
-    impl HookState {
-        fn ctrl_held(&self) -> bool {
-            self.lctrl || self.rctrl
-        }
-        fn alt_held(&self) -> bool {
-            self.lalt || self.ralt
-        }
-        fn shift_held(&self) -> bool {
-            self.lshift || self.rshift
-        }
-        fn win_held(&self) -> bool {
-            self.lwin || self.rwin
-        }
-
-        fn update_modifier(&mut self, vk: u32, down: bool) {
-            match vk {
-                x if x == VK_LCONTROL as u32 => self.lctrl = down,
-                x if x == VK_RCONTROL as u32 => self.rctrl = down,
-                x if x == VK_LMENU as u32 => self.lalt = down,
-                x if x == VK_RMENU as u32 => self.ralt = down,
-                x if x == VK_LSHIFT as u32 => self.lshift = down,
-                x if x == VK_RSHIFT as u32 => self.rshift = down,
-                x if x == VK_LWIN as u32 => self.lwin = down,
-                x if x == VK_RWIN as u32 => self.rwin = down,
-                _ => {}
-            }
-        }
-
-        fn emit(&self, ev: HotkeyEvent) {
-            if let Some(cb) = &self.callback {
-                cb(ev);
             }
         }
     }
 
     static HOOK_STATE: OnceLock<Mutex<HookState>> = OnceLock::new();
+    static EVENT_TX: OnceLock<Mutex<Option<Sender<HotkeyEvent>>>> = OnceLock::new();
     static STARTED: AtomicBool = AtomicBool::new(false);
 
     fn state() -> &'static Mutex<HookState> {
         HOOK_STATE.get_or_init(|| Mutex::new(HookState::default()))
     }
 
+    fn event_tx_slot() -> &'static Mutex<Option<Sender<HotkeyEvent>>> {
+        EVENT_TX.get_or_init(|| Mutex::new(None))
+    }
+
+    #[inline]
+    fn vk_is_physically_down(vk: u16) -> bool {
+        unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+    }
+
+    #[inline]
+    fn ctrl_down() -> bool {
+        vk_is_physically_down(VK_LCONTROL) || vk_is_physically_down(VK_RCONTROL)
+    }
+
+    #[inline]
+    fn alt_down() -> bool {
+        vk_is_physically_down(VK_LMENU) || vk_is_physically_down(VK_RMENU)
+    }
+
+    #[inline]
+    fn shift_down() -> bool {
+        vk_is_physically_down(VK_LSHIFT) || vk_is_physically_down(VK_RSHIFT)
+    }
+
+    #[inline]
+    fn win_down() -> bool {
+        vk_is_physically_down(VK_LWIN) || vk_is_physically_down(VK_RWIN)
+    }
+
+    /// Low-level Windows keyboard hook.
+    /// CRITICAL: Must return immediately (< 1 ms) and NEVER call UI/egui/blocking I/O
+    /// so Windows never hits LowLevelHooksTimeout (300 ms) and silently removes the hook.
     unsafe extern "system" fn ll_keyboard_proc(
         code: i32,
         wparam: WPARAM,
@@ -119,20 +105,21 @@ mod imp {
             // Ignore our own injected keys (e.g. SendInput Ctrl+V)
             const LLKHF_INJECTED: u32 = 0x10;
             if (kb.flags & LLKHF_INJECTED) != 0 {
-                return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+                return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
             }
 
             let vk = kb.vkCode;
-            let is_down = wparam as u32 == WM_KEYDOWN || wparam as u32 == WM_SYSKEYDOWN;
-            let is_up = wparam as u32 == WM_KEYUP || wparam as u32 == WM_SYSKEYUP;
+            let msg = wparam as u32;
+            let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
             if is_down || is_up {
                 let mut swallow = false;
                 let mut event_to_emit: Option<HotkeyEvent> = None;
 
-                if let Ok(mut st) = state().lock() {
+                // Use try_lock so the hook can NEVER stall waiting on another thread
+                if let Ok(mut st) = state().try_lock() {
                     let was_mod = HotkeySpec::is_modifier_vk(vk);
-                    st.update_modifier(vk, is_down);
 
                     if st.capture_mode {
                         if is_down {
@@ -146,10 +133,10 @@ mod imp {
                             } else {
                                 let captured = HotkeySpec {
                                     vk_code: vk,
-                                    ctrl: st.ctrl_held(),
-                                    alt: st.alt_held(),
-                                    shift: st.shift_held(),
-                                    win: st.win_held(),
+                                    ctrl: ctrl_down(),
+                                    alt: alt_down(),
+                                    shift: shift_down(),
+                                    win: win_down(),
                                     is_modifier_only: false,
                                 };
                                 st.capture_mode = false;
@@ -173,45 +160,83 @@ mod imp {
                                 swallow = true;
                             }
                         }
-                    } else {
-                        // Cancel active recording on Escape
-                        if is_down && vk == VK_ESCAPE as u32 && st.is_recording {
-                            st.trigger_held = false;
-                            event_to_emit = Some(HotkeyEvent::Cancel);
-                            swallow = true;
-                        } else if st.spec.is_modifier_only {
-                            if vk == st.spec.vk_code {
-                                if is_down && !st.trigger_held {
+                    } else if is_down && vk == VK_ESCAPE as u32 && st.is_recording {
+                        st.trigger_held = false;
+                        st.last_trigger_down = None;
+                        event_to_emit = Some(HotkeyEvent::Cancel);
+                        swallow = true;
+                    } else if st.spec.is_modifier_only {
+                        if vk == st.spec.vk_code {
+                            if is_down {
+                                // Always swallow the configured modifier trigger (e.g. Right Alt)
+                                // so releasing Alt never activates the foreground window's Menu Bar!
+                                swallow = true;
+                                // Auto-recover if a prior key-up was missed (UAC/elevated window)
+                                let stale = st.trigger_held
+                                    && !st.is_recording
+                                    && st
+                                        .last_trigger_down
+                                        .is_some_and(|t| t.elapsed() > Duration::from_millis(700));
+                                if !st.trigger_held || stale {
                                     st.trigger_held = true;
+                                    st.last_trigger_down = Some(Instant::now());
                                     event_to_emit = Some(HotkeyEvent::TriggerDown);
-                                } else if is_up && st.trigger_held {
+                                } else {
+                                    // Refresh timestamp on continuous OS key-repeat
+                                    st.last_trigger_down = Some(Instant::now());
+                                }
+                            } else if is_up {
+                                // Always swallow release of our configured modifier hotkey
+                                swallow = true;
+                                if st.trigger_held {
                                     st.trigger_held = false;
+                                    st.last_trigger_down = None;
                                     if st.mode == TriggerMode::Hold {
                                         event_to_emit = Some(HotkeyEvent::TriggerUp);
                                     }
                                 }
                             }
-                        } else if vk == st.spec.vk_code {
-                            let mods_match = st.ctrl_held() == st.spec.ctrl
-                                && st.alt_held() == st.spec.alt
-                                && st.shift_held() == st.spec.shift
-                                && st.win_held() == st.spec.win;
-                            if is_down && mods_match && !st.trigger_held {
-                                st.trigger_held = true;
-                                event_to_emit = Some(HotkeyEvent::TriggerDown);
+                        }
+                    } else if vk == st.spec.vk_code {
+                        if is_down {
+                            let stale = st.trigger_held
+                                && !st.is_recording
+                                && st
+                                    .last_trigger_down
+                                    .is_some_and(|t| t.elapsed() > Duration::from_millis(700));
+                            if st.trigger_held && !stale {
+                                // Swallow OS key auto-repeat while holding the hotkey
+                                st.last_trigger_down = Some(Instant::now());
                                 swallow = true;
-                            } else if is_up && st.trigger_held {
-                                st.trigger_held = false;
-                                if st.mode == TriggerMode::Hold {
-                                    event_to_emit = Some(HotkeyEvent::TriggerUp);
+                            } else {
+                                let mods_match = ctrl_down() == st.spec.ctrl
+                                    && alt_down() == st.spec.alt
+                                    && shift_down() == st.spec.shift
+                                    && win_down() == st.spec.win;
+                                if mods_match {
+                                    st.trigger_held = true;
+                                    st.last_trigger_down = Some(Instant::now());
+                                    event_to_emit = Some(HotkeyEvent::TriggerDown);
+                                    swallow = true;
                                 }
-                                swallow = true;
+                            }
+                        } else if is_up && st.trigger_held {
+                            st.trigger_held = false;
+                            st.last_trigger_down = None;
+                            swallow = true;
+                            if st.mode == TriggerMode::Hold {
+                                event_to_emit = Some(HotkeyEvent::TriggerUp);
                             }
                         }
                     }
+                }
 
-                    if let Some(ev) = event_to_emit {
-                        st.emit(ev);
+                // Send strictly AFTER dropping HOOK_STATE lock, via non-blocking channel!
+                if let Some(ev) = event_to_emit {
+                    if let Ok(guard) = event_tx_slot().try_lock() {
+                        if let Some(tx) = guard.as_ref() {
+                            let _ = tx.send(ev);
+                        }
                     }
                 }
 
@@ -220,7 +245,7 @@ mod imp {
                 }
             }
         }
-        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+        unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
     }
 
     pub struct HotkeyMonitor;
@@ -232,30 +257,56 @@ mod imp {
             callback: impl Fn(HotkeyEvent) + Send + Sync + 'static,
         ) -> Self {
             if let Ok(mut st) = state().lock() {
-                st.spec = spec;
+                st.spec = spec.clone();
                 st.mode = mode;
-                st.callback = Some(Box::new(callback));
+                st.trigger_held = false;
+                st.last_trigger_down = None;
             }
+
+            let (tx, rx) = mpsc::channel::<HotkeyEvent>();
+            if let Ok(mut slot) = event_tx_slot().lock() {
+                *slot = Some(tx);
+            }
+
+            // Dedicated event-dispatch thread completely decoupled from WH_KEYBOARD_LL
+            thread::Builder::new()
+                .name("govorun-hotkey-dispatch".into())
+                .spawn(move || {
+                    while let Ok(ev) = rx.recv() {
+                        callback(ev);
+                    }
+                })
+                .ok();
+
             if !STARTED.swap(true, Ordering::SeqCst) {
+                let spec_label = spec.display_name();
                 thread::Builder::new()
                     .name("govorun-hotkey-hook".into())
-                    .spawn(|| unsafe {
+                    .spawn(move || unsafe {
+                        let hmod = GetModuleHandleW(ptr::null());
                         let hook = SetWindowsHookExW(
                             WH_KEYBOARD_LL,
                             Some(ll_keyboard_proc),
-                            std::ptr::null_mut(),
+                            hmod,
                             0,
                         );
                         if hook.is_null() {
-                            eprintln!("Failed to install WH_KEYBOARD_LL hook");
+                            let err = windows_sys::Win32::Foundation::GetLastError();
+                            diag::log(format!(
+                                "ERROR: SetWindowsHookExW(WH_KEYBOARD_LL) failed (err={err})"
+                            ));
                             return;
                         }
+                        diag::log(format!(
+                            "Hotkey hook installed (WH_KEYBOARD_LL), hotkey='{spec_label}', mode={mode:?}"
+                        ));
                         let mut msg: MSG = std::mem::zeroed();
-                        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
                             TranslateMessage(&msg);
                             DispatchMessageW(&msg);
                         }
                         UnhookWindowsHookEx(hook);
+                        diag::log("Hotkey hook uninstalled");
                     })
                     .ok();
             }
@@ -264,9 +315,16 @@ mod imp {
 
         pub fn configure(&self, spec: HotkeySpec, mode: TriggerMode) {
             if let Ok(mut st) = state().lock() {
+                diag::log(format!(
+                    "Hotkey configured: '{}' (vk=0x{:02X}, mod_only={}), mode={mode:?}",
+                    spec.display_name(),
+                    spec.vk_code,
+                    spec.is_modifier_only
+                ));
                 st.spec = spec;
                 st.mode = mode;
                 st.trigger_held = false;
+                st.last_trigger_down = None;
             }
         }
 
