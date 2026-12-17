@@ -38,8 +38,8 @@ mod imp {
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-        KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_LCONTROL, VK_LMENU,
-        VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_BACK,
+        VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
@@ -456,6 +456,142 @@ mod imp {
             .map(|s| s.to_ascii_lowercase())
     }
 
+    /// Returns the foreground window handle if it is safe for direct live Unicode typing
+    /// (not Govorun's own window and not an elevated admin window blocked by UIPI).
+    pub fn foreground_target_for_live_typing() -> Option<isize> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return None;
+        }
+        let fg = inspect_foreground();
+        if fg.is_self_window || fg.is_elevated_blocked {
+            return None;
+        }
+        Some(hwnd as isize)
+    }
+
+    pub fn is_foreground_hwnd(target_hwnd: isize) -> bool {
+        if target_hwnd == 0 {
+            return false;
+        }
+        let cur = unsafe { GetForegroundWindow() } as isize;
+        cur == target_hwnd
+    }
+
+    fn make_unicode_input(code_unit: u16, key_up: bool) -> INPUT {
+        let flags = if key_up {
+            KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+        } else {
+            KEYEVENTF_UNICODE
+        };
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0,
+                    wScan: code_unit,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: GOVORUN_KEY_EXTRA_INFO,
+                },
+            },
+        }
+    }
+
+    /// Erases `count` characters from `target_hwnd` via VK_BACK if still focused.
+    pub fn erase_live_chars(target_hwnd: isize, count: usize) -> bool {
+        if count == 0 {
+            return true;
+        }
+        if !is_foreground_hwnd(target_hwnd) {
+            return false;
+        }
+        let mut inputs: Vec<INPUT> = Vec::with_capacity(count * 2 + 8);
+        // Release any physically/logically held Ctrl/Alt/Win so VK_BACK doesn't trigger Ctrl+Back / Alt+Back
+        for &vk in &[
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_LMENU,
+            VK_RMENU,
+            VK_LWIN,
+            VK_RWIN,
+        ] {
+            if (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0 {
+                inputs.push(make_key_input(vk, true));
+            }
+        }
+        for _ in 0..count {
+            inputs.push(make_key_input(VK_BACK, false));
+            inputs.push(make_key_input(VK_BACK, true));
+        }
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
+        sent as usize == inputs.len()
+    }
+
+    /// Differentially updates text directly at the cursor in `target_hwnd` (like Dictator live typing).
+    /// Returns `true` if applied in-place; returns `false` if focus moved or text is multiline.
+    pub fn send_live_diff(target_hwnd: isize, old_chars: &mut Vec<char>, new_text: &str) -> bool {
+        if new_text.contains('\n') || new_text.contains('\r') {
+            return false;
+        }
+        if !is_foreground_hwnd(target_hwnd) {
+            return false;
+        }
+        let new_chars: Vec<char> = new_text.chars().collect();
+        let (backspaces, suffix) = super::compute_live_diff(old_chars, &new_chars);
+        if backspaces == 0 && suffix.is_empty() {
+            return true;
+        }
+
+        let mut inputs: Vec<INPUT> = Vec::with_capacity(backspaces * 2 + suffix.len() * 4 + 8);
+        for &vk in &[
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_LMENU,
+            VK_RMENU,
+            VK_LWIN,
+            VK_RWIN,
+        ] {
+            if (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0 {
+                inputs.push(make_key_input(vk, true));
+            }
+        }
+        for _ in 0..backspaces {
+            inputs.push(make_key_input(VK_BACK, false));
+            inputs.push(make_key_input(VK_BACK, true));
+        }
+        let mut utf16_buf = [0u16; 2];
+        for &ch in suffix {
+            for &unit in ch.encode_utf16(&mut utf16_buf) {
+                inputs.push(make_unicode_input(unit, false));
+                inputs.push(make_unicode_input(unit, true));
+            }
+        }
+        if inputs.is_empty() {
+            *old_chars = new_chars;
+            return true;
+        }
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
+        if sent as usize == inputs.len() {
+            *old_chars = new_chars;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Sends Ctrl+Z to the active window (used by standalone voice command "отменить последнее").
     pub fn send_ctrl_z() -> bool {
         let fg = inspect_foreground();
@@ -509,6 +645,18 @@ mod imp {
     pub fn send_ctrl_z() -> bool {
         false
     }
+    pub fn foreground_target_for_live_typing() -> Option<isize> {
+        None
+    }
+    pub fn is_foreground_hwnd(_target_hwnd: isize) -> bool {
+        false
+    }
+    pub fn erase_live_chars(_target_hwnd: isize, _count: usize) -> bool {
+        false
+    }
+    pub fn send_live_diff(_target_hwnd: isize, _old_chars: &mut Vec<char>, _new_text: &str) -> bool {
+        false
+    }
     pub fn insert_text(_text: &str, copy_only: bool, _restore_clipboard: bool) -> InsertOutcome {
         if copy_only {
             InsertOutcome::CopiedOnly
@@ -518,7 +666,37 @@ mod imp {
     }
 }
 
+/// Pure diff helper: returns `(backspaces_needed, new_suffix_to_type)` to transform `old` into `new`.
+pub fn compute_live_diff<'a>(old: &[char], new: &'a [char]) -> (usize, &'a [char]) {
+    let common = old
+        .iter()
+        .zip(new.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (old.len() - common, &new[common..])
+}
+
 pub use imp::{
-    active_process_name, copy_to_clipboard, insert_text, read_clipboard_text, send_ctrl_z,
+    active_process_name, copy_to_clipboard, erase_live_chars, foreground_target_for_live_typing,
+    insert_text, is_foreground_hwnd, read_clipboard_text, send_ctrl_z, send_live_diff,
     set_owner_hwnd,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_diff_computes_minimal_backspaces_and_suffix() {
+        let a: Vec<char> = "Привет ми".chars().collect();
+        let b: Vec<char> = "Привет мир".chars().collect();
+        let (bs, suf) = compute_live_diff(&a, &b);
+        assert_eq!(bs, 0);
+        assert_eq!(suf.iter().collect::<String>(), "р");
+
+        let c: Vec<char> = "Привет, мир!".chars().collect();
+        let (bs2, suf2) = compute_live_diff(&b, &c);
+        assert_eq!(bs2, 4);
+        assert_eq!(suf2.iter().collect::<String>(), ", мир!");
+    }
+}

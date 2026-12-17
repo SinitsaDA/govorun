@@ -164,6 +164,8 @@ class GovorunImeService :
     private val hasMicPermission = MutableStateFlow(false)
 
     private var backspaceJob: Job? = null
+    private var liveComposingJob: Job? = null
+    private var hasLiveComposingText: Boolean = false
     private var lastShiftTapMs: Long = 0L
 
     private val app: GovorunApp
@@ -483,6 +485,19 @@ class GovorunImeService :
                     beamWidth = settings.beamWidth,
                     lowCpu = false
                 )
+                liveComposingJob?.cancel()
+                hasLiveComposingText = false
+                if (settings.liveTypeIntoField) {
+                    liveComposingJob = serviceScope.launch {
+                        app.engine.liveTranscript.collect { tr ->
+                            val liveText = tr.fullText
+                            if (voiceState.value == VoicePanelState.RECORDING && liveText.isNotBlank()) {
+                                currentInputConnection?.setComposingText(liveText, 1)
+                                hasLiveComposingText = true
+                            }
+                        }
+                    }
+                }
                 recorder.start(
                     context = applicationContext,
                     duckMedia = settings.muteMediaWhileRecording,
@@ -504,6 +519,8 @@ class GovorunImeService :
     private fun finishVoiceDictation(insertImmediately: Boolean) {
         if (voiceState.value != VoicePanelState.RECORDING) return
         vibrateTick()
+        liveComposingJob?.cancel()
+        liveComposingJob = null
         voiceState.value = VoicePanelState.FINALIZING
 
         serviceScope.launch {
@@ -511,6 +528,7 @@ class GovorunImeService :
                 val rec = recorder.stop()
                 if (rec.durationSec < 0.15) {
                     app.engine.cancelLiveSession()
+                    clearLiveComposing()
                     voiceBanner.value = "Слишком коротко"
                     delay(800)
                     voiceBanner.value = null
@@ -521,6 +539,7 @@ class GovorunImeService :
                 val res = app.engine.finishLiveSession()
                 val settings = app.settingsRepository.settings.value
                 if (settings.voiceCommandsEnabled && TextProcessor.isStandaloneUndoCommand(res.text)) {
+                    clearLiveComposing()
                     currentInputConnection?.sendKeyEvent(
                         KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON)
                     )
@@ -549,6 +568,7 @@ class GovorunImeService :
                 }
 
                 if (processed.isBlank()) {
+                    clearLiveComposing()
                     voiceBanner.value = "Речь не обнаружена"
                     delay(900)
                     voiceBanner.value = null
@@ -561,12 +581,13 @@ class GovorunImeService :
                 previewDurationSec.value = rec.durationSec
                 previewElapsedMs.value = res.elapsedMs
 
-                if (insertImmediately) {
+                if (insertImmediately || hasLiveComposingText) {
                     insertPreviewText()
                 } else {
                     voiceState.value = VoicePanelState.PREVIEW
                 }
             } catch (t: Throwable) {
+                clearLiveComposing()
                 voiceBanner.value = t.message ?: "Ошибка распознавания"
                 delay(1200)
                 voiceBanner.value = null
@@ -575,11 +596,20 @@ class GovorunImeService :
         }
     }
 
+    private fun clearLiveComposing() {
+        if (hasLiveComposingText) {
+            currentInputConnection?.setComposingText("", 1)
+            currentInputConnection?.finishComposingText()
+            hasLiveComposingText = false
+        }
+    }
+
     private fun insertPreviewText() {
         val text = previewText.value
         if (text.isNotBlank()) {
             vibrateTick(heavy = true)
             currentInputConnection?.commitText(text, 1)
+            hasLiveComposingText = false
             app.settingsRepository.addRecord(
                 DictationRecord(
                     text = text.trim(),
@@ -589,6 +619,8 @@ class GovorunImeService :
                 )
             )
             updateAutoShift(currentInputEditorInfo)
+        } else {
+            clearLiveComposing()
         }
         previewText.value = ""
         voiceBanner.value = null
@@ -597,6 +629,9 @@ class GovorunImeService :
 
     private fun cancelVoiceDictation() {
         vibrateTick()
+        liveComposingJob?.cancel()
+        liveComposingJob = null
+        clearLiveComposing()
         serviceScope.launch {
             if (recorder.isRecording.value) recorder.cancel()
             app.engine.cancelLiveSession()

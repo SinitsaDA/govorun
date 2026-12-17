@@ -180,6 +180,7 @@ enum HUDPosition: String, Codable, CaseIterable, Identifiable {
 }
 
 enum HUDAnimationStyle: String, Codable, CaseIterable, Identifiable {
+    case dotScope
     case flow
     case aurora
     case spectrum
@@ -190,6 +191,7 @@ enum HUDAnimationStyle: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .dotScope: return "Осциллограф (Dictator)"
         case .flow: return "Поток"
         case .aurora: return "Аврора"
         case .spectrum: return "Спектр"
@@ -200,6 +202,7 @@ enum HUDAnimationStyle: String, Codable, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .dotScope: return "Точки 43×9 с послесвечением"
         case .flow: return "Шёлковая волна (как Siri)"
         case .aurora: return "Сияние по краю (Apple AI)"
         case .spectrum: return "Тонкий эквалайзер iOS"
@@ -390,8 +393,9 @@ struct StoredSettings: Codable, Equatable {
     var copyOnly: Bool = false
     var showHUD: Bool = true
     var hudPosition: HUDPosition = .notch
-    var hudAnimation: HUDAnimationStyle = .flow
+    var hudAnimation: HUDAnimationStyle = .dotScope
     var streamingLivePreview: Bool = true
+    var liveTypeIntoField: Bool = true
     var floatingButtonEnabled: Bool = false
     var floatingButtonX: Double? = nil
     var floatingButtonY: Double? = nil
@@ -417,7 +421,7 @@ struct StoredSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case hotkey, triggerMode, activeModelID, languageCode, language, autoCheckUpdates, offlineMode
         case preferredMicUID, avoidBluetoothMic, muteOtherAudio, playSounds
-        case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, streamingLivePreview
+        case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, streamingLivePreview, liveTypeIntoField
         case floatingButtonEnabled, floatingButtonX, floatingButtonY, showHistoryInMenuBar
         case appendTrailingSpace, stripTrailingPeriod, voiceCommandsEnabled, removeFillerWords
         case formatNumbersAndDates, smartSelfCorrection, activeProfile, localAI, historyRetentionDays
@@ -455,6 +459,7 @@ struct StoredSettings: Codable, Equatable {
         }
         hudAnimation = try c.decodeIfPresent(HUDAnimationStyle.self, forKey: .hudAnimation) ?? d.hudAnimation
         streamingLivePreview = try c.decodeIfPresent(Bool.self, forKey: .streamingLivePreview) ?? d.streamingLivePreview
+        liveTypeIntoField = try c.decodeIfPresent(Bool.self, forKey: .liveTypeIntoField) ?? d.liveTypeIntoField
         floatingButtonEnabled = try c.decodeIfPresent(Bool.self, forKey: .floatingButtonEnabled) ?? d.floatingButtonEnabled
         floatingButtonX = try c.decodeIfPresent(Double.self, forKey: .floatingButtonX)
         floatingButtonY = try c.decodeIfPresent(Double.self, forKey: .floatingButtonY)
@@ -491,6 +496,7 @@ struct StoredSettings: Codable, Equatable {
         try c.encode(hudPosition, forKey: .hudPosition)
         try c.encode(hudAnimation, forKey: .hudAnimation)
         try c.encode(streamingLivePreview, forKey: .streamingLivePreview)
+        try c.encode(liveTypeIntoField, forKey: .liveTypeIntoField)
         try c.encode(floatingButtonEnabled, forKey: .floatingButtonEnabled)
         try c.encodeIfPresent(floatingButtonX, forKey: .floatingButtonX)
         try c.encodeIfPresent(floatingButtonY, forKey: .floatingButtonY)

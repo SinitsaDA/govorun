@@ -17,6 +17,7 @@ enum class TriggerMode(val title: String, val subtitle: String) {
 
 @Serializable
 enum class AnimationStyle(val title: String, val subtitle: String) {
+    DOT_SCOPE("Осциллограф (Dictator)", "Точки 43×9 с послесвечением"),
     FLOW("Поток", "Шёлковая волна (как Siri)"),
     AURORA("Аврора", "Сияние по краю"),
     SPECTRUM("Спектр", "Плавный эквалайзер"),
@@ -137,7 +138,8 @@ data class AppSettings(
     val activeModelId: String = "en-ru-uk",
     val languageCode: String = "ru",
     val triggerMode: TriggerMode = TriggerMode.TOGGLE,
-    val animationStyle: AnimationStyle = AnimationStyle.FLOW,
+    val animationStyle: AnimationStyle = AnimationStyle.DOT_SCOPE,
+    val liveTypeIntoField: Boolean = true,
     val keyboardStyle: KeyboardStyle = KeyboardStyle.AUTO,
     val keyboardThemeMode: KeyboardThemeMode = KeyboardThemeMode.SYSTEM,
     val appendTrailingSpace: Boolean = true,

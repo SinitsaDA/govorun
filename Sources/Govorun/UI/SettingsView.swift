@@ -586,7 +586,9 @@ struct SettingsView: View {
 
                 GroupBox("Обработка текста и живая расшифровка") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Toggle("Живая расшифровка прямо во время речи (слова появляются сразу в индикаторе)", isOn: $store.settings.streamingLivePreview)
+                        Toggle("Живая расшифровка прямо во время речи", isOn: $store.settings.streamingLivePreview)
+                        Toggle("Печатать слова сразу в активное поле во время речи (как в Dictator)", isOn: $store.settings.liveTypeIntoField)
+                            .disabled(!store.settings.streamingLivePreview || store.settings.copyOnly)
                         Toggle("Голосовые команды: «новый абзац», «новая строка», «следующий пункт», «отменить последнее»", isOn: $store.settings.voiceCommandsEnabled)
                         Toggle("Убирать слова-паразиты («эээ», «ммм», лишние «ну,», «типа,», «короче,»)", isOn: $store.settings.removeFillerWords)
                         Toggle("Оформлять числа, суммы и даты («двадцать пять тысяч рублей» → 25 000 ₽)", isOn: $store.settings.formatNumbersAndDates)

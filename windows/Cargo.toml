@@ -1,6 +1,6 @@
 [package]
 name = "govorun"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 description = "Говорун — локальная голосовая диктовка на базе tinyasr"
 license = "GPL-3.0-or-later"

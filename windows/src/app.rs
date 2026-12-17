@@ -108,6 +108,8 @@ pub enum CoreCommand {
         result: Result<crate::engine::TranscriptionResult, String>,
         duration_sec: f64,
         resolved_profile: DictationProfile,
+        live_typed_hwnd: isize,
+        live_typed_chars: Vec<char>,
     },
     UpdatesChecked(Result<CheckUpdatesOutcome, String>),
     DownloadProgress(f32),
@@ -1318,12 +1320,23 @@ impl GovorunApp {
             if ui
                 .checkbox(
                     &mut settings.streaming_live_preview,
-                    "Живая расшифровка прямо во время речи (текст появляется в индикаторе на лету)",
+                    "Живая расшифровка прямо во время речи (мгновенный вывод слов)",
                 )
                 .changed()
             {
                 changed = true;
             }
+            ui.add_enabled_ui(settings.streaming_live_preview && !settings.copy_only, |ui| {
+                if ui
+                    .checkbox(
+                        &mut settings.live_type_into_field,
+                        "Печатать слова сразу в активное поле во время речи (как в Dictator)",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
         });
 
         ui.add_space(12.0);
@@ -2528,9 +2541,16 @@ fn spawn_core_worker(
 
             let mut phase = DictationPhase::LoadingModel;
             let mut is_capturing = false;
+            #[derive(Default)]
+            struct LiveTypeState {
+                target_hwnd: isize,
+                active: bool,
+                typed_chars: Vec<char>,
+            }
             type StreamTuple = (
                 Arc<AtomicBool>,
                 Arc<Mutex<Option<LiveStreamingSession>>>,
+                Arc<Mutex<LiveTypeState>>,
                 thread::JoinHandle<()>,
             );
             let mut active_stream: Option<StreamTuple> = None;
@@ -2657,9 +2677,20 @@ fn spawn_core_worker(
                             {
                                 let stop_flag = Arc::new(AtomicBool::new(false));
                                 let sess_box = Arc::new(Mutex::new(Some(sess)));
+                                let target_hwnd = if cfg.live_type_into_field && !cfg.copy_only {
+                                    clipboard::foreground_target_for_live_typing().unwrap_or(0)
+                                } else {
+                                    0
+                                };
+                                let live_state = Arc::new(Mutex::new(LiveTypeState {
+                                    target_hwnd,
+                                    active: target_hwnd != 0,
+                                    typed_chars: Vec::new(),
+                                }));
                                 let mut reader = recorder.sample_reader();
                                 let stop_bg = stop_flag.clone();
                                 let sess_bg = sess_box.clone();
+                                let live_bg = live_state.clone();
                                 let hud_bg = hud.clone();
                                 let handle = thread::spawn(move || {
                                     while !stop_bg.load(Ordering::Relaxed) {
@@ -2669,7 +2700,26 @@ fn spawn_core_worker(
                                                 if let Some(s) = guard.as_mut() {
                                                     let live = s.push(&chunk);
                                                     if !live.is_empty() {
-                                                        hud_bg.set_live_text(&live);
+                                                        let mut showed_in_field = false;
+                                                        if let Ok(mut ls) = live_bg.lock() {
+                                                            if ls.active {
+                                                                let hwnd = ls.target_hwnd;
+                                                                if clipboard::send_live_diff(
+                                                                    hwnd,
+                                                                    &mut ls.typed_chars,
+                                                                    &live,
+                                                                ) {
+                                                                    showed_in_field = true;
+                                                                } else {
+                                                                    ls.active = false;
+                                                                }
+                                                            }
+                                                        }
+                                                        if showed_in_field {
+                                                            hud_bg.set_live_text("");
+                                                        } else {
+                                                            hud_bg.set_live_text(&live);
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2686,7 +2736,7 @@ fn spawn_core_worker(
                                         }
                                     }
                                 });
-                                *active_stream = Some((stop_flag, sess_box, handle));
+                                *active_stream = Some((stop_flag, sess_box, live_state, handle));
                             }
                         }
 
@@ -2741,9 +2791,17 @@ fn spawn_core_worker(
                 let duration_sec = samples.len() as f64 / 16_000.0;
 
                 if duration_sec < 0.15 {
-                    if let Some((stop_flag, _, join)) = stream_opt {
+                    if let Some((stop_flag, _, live_state, join)) = stream_opt {
                         stop_flag.store(true, Ordering::SeqCst);
                         let _ = join.join();
+                        if let Ok(ls) = live_state.lock() {
+                            if !ls.typed_chars.is_empty() {
+                                let _ = clipboard::erase_live_chars(
+                                    ls.target_hwnd,
+                                    ls.typed_chars.len(),
+                                );
+                            }
+                        }
                     }
                     *phase = DictationPhase::Idle;
                     hud.hide();
@@ -2789,9 +2847,15 @@ fn spawn_core_worker(
                 let ctx_bg = ctx.clone();
                 let vis_bg = win_vis.clone();
                 thread::spawn(move || {
-                    let mut result = if let Some((stop_flag, sess_box, join)) = stream_opt {
+                    let mut live_typed_hwnd = 0isize;
+                    let mut live_typed_chars: Vec<char> = Vec::new();
+                    let mut result = if let Some((stop_flag, sess_box, live_state, join)) = stream_opt {
                         stop_flag.store(true, Ordering::SeqCst);
                         let _ = join.join();
+                        if let Ok(ls) = live_state.lock() {
+                            live_typed_hwnd = ls.target_hwnd;
+                            live_typed_chars = ls.typed_chars.clone();
+                        }
                         let taken = sess_box.lock().ok().and_then(|mut g| g.take());
                         if let Some(sess) = taken {
                             Ok(sess.finish())
@@ -2826,6 +2890,8 @@ fn spawn_core_worker(
                         result,
                         duration_sec,
                         resolved_profile,
+                        live_typed_hwnd,
+                        live_typed_chars,
                     });
                     if vis_bg.load(Ordering::Relaxed) {
                         ctx_bg.request_repaint();
@@ -2836,7 +2902,7 @@ fn spawn_core_worker(
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
                     CoreCommand::Tray(TrayAction::Quit) => {
-                        if let Some((stop_flag, _, join)) = active_stream.take() {
+                        if let Some((stop_flag, _, _, join)) = active_stream.take() {
                             stop_flag.store(true, Ordering::SeqCst);
                             let _ = join.join();
                         }
@@ -3083,9 +3149,17 @@ fn spawn_core_worker(
                         }
                         HotkeyEvent::Cancel => {
                             if phase == DictationPhase::Recording {
-                                if let Some((stop_flag, _, join)) = active_stream.take() {
+                                if let Some((stop_flag, _, live_state, join)) = active_stream.take() {
                                     stop_flag.store(true, Ordering::SeqCst);
                                     let _ = join.join();
+                                    if let Ok(ls) = live_state.lock() {
+                                        if !ls.typed_chars.is_empty() {
+                                            let _ = clipboard::erase_live_chars(
+                                                ls.target_hwnd,
+                                                ls.typed_chars.len(),
+                                            );
+                                        }
+                                    }
                                 }
                                 hotkey.set_recording(false);
                                 recorder.stop_and_discard();
@@ -3307,6 +3381,8 @@ fn spawn_core_worker(
                         result,
                         duration_sec,
                         resolved_profile,
+                        live_typed_hwnd,
+                        mut live_typed_chars,
                     } => {
                         phase = DictationPhase::Idle;
                         floating_btn.set_mode(FloatingButtonMode::Idle);
@@ -3315,6 +3391,12 @@ fn spawn_core_worker(
                                 if store.settings.voice_commands_enabled
                                     && is_standalone_undo_command(&tr.text)
                                 {
+                                    if !live_typed_chars.is_empty() {
+                                        let _ = clipboard::erase_live_chars(
+                                            live_typed_hwnd,
+                                            live_typed_chars.len(),
+                                        );
+                                    }
                                     hud.hide();
                                     let undone = clipboard::send_ctrl_z();
                                     update_ui(
@@ -3337,6 +3419,12 @@ fn spawn_core_worker(
                                     resolved_profile,
                                 );
                                 if text.trim().is_empty() {
+                                    if !live_typed_chars.is_empty() {
+                                        let _ = clipboard::erase_live_chars(
+                                            live_typed_hwnd,
+                                            live_typed_chars.len(),
+                                        );
+                                    }
                                     hud.hide();
                                     update_ui(
                                         &shared,
@@ -3361,16 +3449,42 @@ fn spawn_core_worker(
                                     }
 
                                     diag::log(format!(
-                                        "Transcribed ({}ms, {}): {} chars",
+                                        "Transcribed ({}ms, {}, live_chars={}): {} chars",
                                         tr.elapsed_ms,
                                         tr.detected_language,
+                                        live_typed_chars.len(),
                                         text.chars().count()
                                     ));
-                                    let outcome = clipboard::insert_text(
-                                        &text,
-                                        store.settings.copy_only,
-                                        store.settings.restore_clipboard,
-                                    );
+
+                                    let outcome = if !live_typed_chars.is_empty()
+                                        && clipboard::is_foreground_hwnd(live_typed_hwnd)
+                                    {
+                                        if !text.contains('\n')
+                                            && clipboard::send_live_diff(
+                                                live_typed_hwnd,
+                                                &mut live_typed_chars,
+                                                &text,
+                                            )
+                                        {
+                                            InsertOutcome::Pasted
+                                        } else {
+                                            let _ = clipboard::erase_live_chars(
+                                                live_typed_hwnd,
+                                                live_typed_chars.len(),
+                                            );
+                                            clipboard::insert_text(
+                                                &text,
+                                                store.settings.copy_only,
+                                                store.settings.restore_clipboard,
+                                            )
+                                        }
+                                    } else {
+                                        clipboard::insert_text(
+                                            &text,
+                                            store.settings.copy_only,
+                                            store.settings.restore_clipboard,
+                                        )
+                                    };
                                     if outcome == InsertOutcome::KeptInClipboardSelfWindow {
                                         if let Ok(mut st) = shared.lock() {
                                             st.self_dictation_buffer.push(text.trim().to_string());

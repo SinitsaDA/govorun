@@ -58,6 +58,7 @@ final class AppController: ObservableObject {
     private var liveSessionActive: Bool = false
     private var liveSampleCursor: Int = 0
     private var recordingFrontmostBundleID: String? = nil
+    private var liveFieldEditor: LiveFieldEditor? = nil
 
     init() {
         refreshPermissions()
@@ -443,6 +444,11 @@ final class AppController: ObservableObject {
             liveSampleCursor = 0
             liveSessionActive = false
             recordingFrontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            if cfg.streamingLivePreview && cfg.liveTypeIntoField && !cfg.copyOnly && PermissionsManager.hasAccessibilityAccess {
+                liveFieldEditor = LiveFieldEditor.attachToFocusedField()
+            } else {
+                liveFieldEditor = nil
+            }
 
             try recorder.start(
                 preferredMicUID: cfg.preferredMicUID,
@@ -506,7 +512,11 @@ final class AppController: ObservableObject {
                 if !chunk.isEmpty {
                     let live = await self.engine.pushLiveChunk(chunk)
                     if !Task.isCancelled && self.phase == .recording && !live.isEmpty {
-                        self.hud.setLiveText(live)
+                        if let editor = self.liveFieldEditor, !editor.isHalted, editor.apply(live) {
+                            self.hud.setLiveText("")
+                        } else {
+                            self.hud.setLiveText(live)
+                        }
                     }
                 }
             }
@@ -523,6 +533,8 @@ final class AppController: ObservableObject {
             engine.cancelLiveSession()
             liveSessionActive = false
         }
+        liveFieldEditor?.clearTypedDraft()
+        liveFieldEditor = nil
         recorder.stopAndDiscard()
         soundPlayer.restoreOutputMuteIfNeeded()
         phase = .idle
@@ -543,7 +555,9 @@ final class AppController: ObservableObject {
 
         let useLive = liveSessionActive
         let cursorSnapshot = liveSampleCursor
+        let activeEditor = liveFieldEditor
         liveSessionActive = false
+        liveFieldEditor = nil
 
         let samples = recorder.stopAndCollect()
         soundPlayer.restoreOutputMuteIfNeeded()
@@ -554,6 +568,7 @@ final class AppController: ObservableObject {
 
         if durationSec < 0.22 {
             if useLive { engine.cancelLiveSession() }
+            activeEditor?.clearTypedDraft()
             phase = .idle
             floatingButton.setMode(.idle)
             statusMessage = "Готов"
@@ -588,6 +603,7 @@ final class AppController: ObservableObject {
                 }
 
                 if cfg.voiceCommandsEnabled && TextInserter.isStandaloneUndoCommand(res.text) {
+                    activeEditor?.clearTypedDraft()
                     phase = .idle
                     floatingButton.setMode(.idle)
                     if PermissionsManager.hasAccessibilityAccess {
@@ -614,6 +630,7 @@ final class AppController: ObservableObject {
                 phase = .idle
                 floatingButton.setMode(.idle)
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    activeEditor?.clearTypedDraft()
                     statusMessage = "Речь не распознана"
                     hud.hideImmediately()
                     return
@@ -629,12 +646,20 @@ final class AppController: ObservableObject {
 
                 let hasAx = PermissionsManager.hasAccessibilityAccess
                 hasAccessibilityPermission = hasAx
-                _ = TextInserter.insert(
-                    text,
-                    copyOnly: copyOnly,
-                    restoreClipboard: restoreClipboard,
-                    hasAccessibility: hasAx
-                )
+                let appliedDirectly: Bool
+                if let editor = activeEditor, !editor.isHalted, editor.hasTyped {
+                    appliedDirectly = editor.apply(text)
+                } else {
+                    appliedDirectly = false
+                }
+                if !appliedDirectly {
+                    _ = TextInserter.insert(
+                        text,
+                        copyOnly: copyOnly,
+                        restoreClipboard: restoreClipboard,
+                        hasAccessibility: hasAx
+                    )
+                }
 
                 statusMessage = "Готово за \(res.elapsedMs) мс (\(res.detectedLanguage), \(resolvedProfile.shortTitle))"
                 hud.hideImmediately()

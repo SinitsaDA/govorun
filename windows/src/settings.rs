@@ -64,6 +64,7 @@ impl HudPosition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HudAnimationStyle {
+    DotScope,
     Flow,
     Aurora,
     Spectrum,
@@ -73,13 +74,14 @@ pub enum HudAnimationStyle {
 
 impl Default for HudAnimationStyle {
     fn default() -> Self {
-        Self::Flow
+        Self::DotScope
     }
 }
 
 impl HudAnimationStyle {
     pub fn all() -> &'static [Self] {
         &[
+            Self::DotScope,
             Self::Flow,
             Self::Aurora,
             Self::Spectrum,
@@ -90,6 +92,7 @@ impl HudAnimationStyle {
 
     pub fn title(self) -> &'static str {
         match self {
+            Self::DotScope => "Осциллограф (Dictator)",
             Self::Flow => "Поток",
             Self::Aurora => "Аврора",
             Self::Spectrum => "Спектр",
@@ -100,6 +103,7 @@ impl HudAnimationStyle {
 
     pub fn subtitle(self) -> &'static str {
         match self {
+            Self::DotScope => "Матрица светящихся точек 43×9 с послесвечением",
             Self::Flow => "Шёлковая волна",
             Self::Aurora => "Сияние по краю",
             Self::Spectrum => "Тонкий эквалайзер",
@@ -750,6 +754,8 @@ pub struct StoredSettings {
     pub hud_animation: HudAnimationStyle,
     #[serde(default = "default_true")]
     pub streaming_live_preview: bool,
+    #[serde(default = "default_true")]
+    pub live_type_into_field: bool,
     #[serde(default)]
     pub floating_button_enabled: bool,
     #[serde(default)]
@@ -799,6 +805,7 @@ impl Default for StoredSettings {
             hud_position: HudPosition::default(),
             hud_animation: HudAnimationStyle::default(),
             streaming_live_preview: true,
+            live_type_into_field: true,
             floating_button_enabled: false,
             floating_button_x: None,
             floating_button_y: None,

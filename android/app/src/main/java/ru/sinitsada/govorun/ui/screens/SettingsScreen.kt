@@ -447,6 +447,13 @@ fun SettingsScreen(
             )
 
             ToggleRow(
+                title = "Печатать слова сразу в поле во время речи (как в Dictator)",
+                subtitle = "Слова появляются прямо в строке чата по мере речи, а после «Стоп» фиксируются с пунктуацией",
+                checked = settings.liveTypeIntoField,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(liveTypeIntoField = v) } }
+            )
+
+            ToggleRow(
                 title = "Сначала показать текст — вставлять по нажатию",
                 subtitle = "После кнопки «Стоп» можно проверить текст перед вставкой",
                 checked = settings.tapTextToInsert,
