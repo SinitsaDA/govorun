@@ -172,8 +172,6 @@ impl GovorunApp {
                         TrayAction::ShowSettings => {
                             visible_for_tray.store(true, Ordering::SeqCst);
                             win_util::show_window(hwnd_for_tray.load(Ordering::SeqCst));
-                            ctx_for_tray.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                            ctx_for_tray.send_viewport_cmd(egui::ViewportCommand::Focus);
                             ctx_for_tray.request_repaint();
                         }
                         TrayAction::Quit => {
@@ -235,16 +233,17 @@ impl eframe::App for GovorunApp {
         if self.start_minimized && !self.minimized_applied {
             self.minimized_applied = true;
             self.window_visible.store(false, Ordering::SeqCst);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             win_util::hide_window(self.hwnd_raw.load(Ordering::SeqCst));
             return;
         }
 
-        // Intercept window close (X button): minimize to system tray unless explicit Quit
+        // Intercept window close (X button): minimize to system tray unless explicit Quit.
+        // Note: intentionally avoid ViewportCommand::Visible(false) on Windows due to eframe/egui#5229
+        // freezing mouse input when restoring the window from tray; our IsWindowVisible + sleep guard
+        // keeps hidden CPU usage at ~0% while preserving full UI responsiveness.
         if ctx.input(|i| i.viewport().close_requested()) {
             if !self.should_quit.load(Ordering::SeqCst) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 self.window_visible.store(false, Ordering::SeqCst);
                 win_util::hide_window(self.hwnd_raw.load(Ordering::SeqCst));
                 return;
@@ -1506,6 +1505,13 @@ fn spawn_core_worker(
                             }
                             egui_ctx.request_repaint();
                         }
+                        HotkeyEvent::CaptureCancelled => {
+                            diag::log("Hotkey capture cancelled (Esc)");
+                            if let Ok(mut st) = shared.lock() {
+                                st.is_capturing_hotkey = false;
+                            }
+                            egui_ctx.request_repaint();
+                        }
                     }
                     }
                     CoreCommand::ApplySettings(new_settings) => {
@@ -1513,6 +1519,7 @@ fn spawn_core_worker(
                             new_settings.active_model_id != store.settings.active_model_id;
                         store.settings = new_settings;
                         store.save_settings();
+                        hotkey.set_capture_mode(false);
                         hotkey.configure(
                             store.settings.hotkey.clone(),
                             store.settings.trigger_mode,
@@ -1520,6 +1527,7 @@ fn spawn_core_worker(
                         hud.configure(store.settings.hud_position, store.settings.hud_animation);
                         if let Ok(mut st) = shared.lock() {
                             st.settings = store.settings.clone();
+                            st.is_capturing_hotkey = false;
                         }
                         if model_changed {
                             let _ = cmd_tx.send(CoreCommand::ReloadEngine);
@@ -1729,6 +1737,7 @@ fn spawn_core_worker(
                         egui_ctx.request_repaint();
                     }
                     CoreCommand::SetCaptureHotkey(capture) => {
+                        diag::log(format!("Hotkey capture mode: {capture}"));
                         hotkey.set_capture_mode(capture);
                         if let Ok(mut st) = shared.lock() {
                             st.is_capturing_hotkey = capture;
