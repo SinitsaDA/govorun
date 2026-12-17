@@ -204,12 +204,13 @@ pub fn apply_prosody(
         }
 
         // 2. Rising pitch contour -> `?`
+        let slice_word_count = slice_words.len();
         let last_word = slice_words.last_mut().unwrap();
         let last_trimmed = last_word.text.trim_end();
         let already_q_or_e = last_trimmed.ends_with('?') || last_trimmed.ends_with('!');
         let mut turned_question = false;
 
-        if cfg.questions && !already_q_or_e && slice_words.len() >= 2 && voiced.len() >= 6 {
+        if cfg.questions && !already_q_or_e && slice_word_count >= 2 && voiced.len() >= 6 {
             let split_at = (voiced.len() * 65 / 100).max(2).min(voiced.len() - 2);
             let body_hz: Vec<f32> = voiced[..split_at].iter().map(|&(_, h)| h).collect();
             let tail_hz: Vec<f32> = voiced[split_at..].iter().map(|&(_, h)| h).collect();
