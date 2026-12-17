@@ -206,10 +206,52 @@ impl HotkeySpec {
         vec![
             ("Правый Alt", Self::right_alt()),
             ("Правый Ctrl", Self::right_ctrl()),
+            ("Alt + A", Self {
+                vk_code: 0x41,
+                ctrl: false,
+                alt: true,
+                shift: false,
+                win: false,
+                is_modifier_only: false,
+            }),
             ("Ctrl + Shift + Пробел", Self::ctrl_shift_space()),
             ("Alt + Пробел", Self::alt_space()),
             ("F9", Self::f9()),
         ]
+    }
+
+    /// Key list for the manual hotkey builder in Settings: `(label, vk_code, is_modifier_only)`.
+    pub fn manual_key_choices() -> Vec<(String, u32, bool)> {
+        let mut list: Vec<(String, u32, bool)> = vec![
+            ("Правый Ctrl (одна клавиша)".into(), Self::VK_RCONTROL, true),
+            ("Правый Alt (одна клавиша)".into(), Self::VK_RMENU, true),
+            ("Левый Ctrl (одна клавиша)".into(), Self::VK_LCONTROL, true),
+            ("Левый Alt (одна клавиша)".into(), Self::VK_LMENU, true),
+            ("Правый Shift (одна клавиша)".into(), Self::VK_RSHIFT, true),
+            ("Левый Shift (одна клавиша)".into(), Self::VK_LSHIFT, true),
+            ("Пробел".into(), Self::VK_SPACE, false),
+            ("~ / Ё".into(), 0xC0, false),
+            ("Caps Lock".into(), Self::VK_CAPITAL, false),
+            ("Pause".into(), Self::VK_PAUSE, false),
+            ("Scroll Lock".into(), Self::VK_SCROLL, false),
+            ("Tab".into(), 0x09, false),
+            ("Insert".into(), 0x2D, false),
+            ("Delete".into(), 0x2E, false),
+            ("Home".into(), 0x24, false),
+            ("End".into(), 0x23, false),
+            ("Page Up".into(), 0x21, false),
+            ("Page Down".into(), 0x22, false),
+        ];
+        for vk in 0x41u32..=0x5Au32 {
+            list.push((((vk as u8) as char).to_string(), vk, false));
+        }
+        for vk in 0x30u32..=0x39u32 {
+            list.push((((vk as u8) as char).to_string(), vk, false));
+        }
+        for n in 1u32..=12u32 {
+            list.push((format!("F{n}"), 0x70 + n - 1, false));
+        }
+        list
     }
 
     pub fn is_modifier_vk(vk: u32) -> bool {
@@ -593,10 +635,15 @@ impl SettingsStore {
         }
     }
 
-    pub fn save_settings(&self) {
-        if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
-            let _ = atomic_write(&self.settings_path, json.as_bytes());
-        }
+    pub fn save_settings(&self) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(&self.settings)
+            .map_err(|e| format!("Ошибка сериализации настроек: {e}"))?;
+        atomic_write(&self.settings_path, json.as_bytes()).map_err(|e| {
+            format!(
+                "Не удалось сохранить {}: {e}",
+                self.settings_path.display()
+            )
+        })
     }
 
     pub fn add_record(&mut self, record: DictationRecord) {

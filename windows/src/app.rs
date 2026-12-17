@@ -3,7 +3,7 @@ use crate::autostart;
 use crate::clipboard::{self, InsertOutcome};
 use crate::diag;
 use crate::engine::{LoadedEngineMeta, TinyAsrEngine};
-use crate::hotkey::{HotkeyEvent, HotkeyMonitor};
+use crate::hotkey::{self, HotkeyEvent, HotkeyMonitor, PolledKeyState};
 use crate::hud::HudController;
 use crate::model_manager::{CheckUpdatesOutcome, ModelManager, RemoteTinyAsrModel};
 use crate::replacements::apply_replacements;
@@ -49,6 +49,15 @@ pub enum CoreCommand {
     ReloadEngine,
     SwitchModel(String),
     ApplySettings(StoredSettings),
+    SetHotkeyDirect {
+        spec: HotkeySpec,
+        source: &'static str,
+    },
+    CaptureHotkeyResult {
+        spec: HotkeySpec,
+        source: &'static str,
+    },
+    CancelCaptureHotkey(&'static str),
     RefreshDevices,
     SetLaunchAtLogin(bool),
     SetCaptureHotkey(bool),
@@ -85,6 +94,7 @@ pub struct SharedUiState {
     pub launch_at_login: bool,
     pub launch_at_login_error: Option<String>,
     pub is_capturing_hotkey: bool,
+    pub hotkey_feedback: Option<(String, bool)>,
     pub model_manager: ModelManager,
     pub is_checking_updates: bool,
     pub downloading_model_id: Option<String>,
@@ -109,6 +119,17 @@ pub struct GovorunApp {
     new_rule_to: String,
     start_minimized: bool,
     minimized_applied: bool,
+    frame_count: u32,
+    capture_was_active: bool,
+    capture_prev_poll: PolledKeyState,
+    capture_pending_poll_mod: Option<u32>,
+    manual_ctrl: bool,
+    manual_alt: bool,
+    manual_shift: bool,
+    manual_win: bool,
+    manual_vk: u32,
+    manual_mod_only: bool,
+    manual_synced_hotkey: Option<HotkeySpec>,
     logo_texture: Option<egui::TextureHandle>,
 }
 
@@ -142,6 +163,7 @@ impl GovorunApp {
             launch_at_login,
             launch_at_login_error: None,
             is_capturing_hotkey: false,
+            hotkey_feedback: None,
             model_manager,
             is_checking_updates: false,
             downloading_model_id: None,
@@ -171,6 +193,8 @@ impl GovorunApp {
                     match action {
                         TrayAction::ShowSettings => {
                             visible_for_tray.store(true, Ordering::SeqCst);
+                            ctx_for_tray.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            ctx_for_tray.send_viewport_cmd(egui::ViewportCommand::Focus);
                             win_util::show_window(hwnd_for_tray.load(Ordering::SeqCst));
                             ctx_for_tray.request_repaint();
                         }
@@ -222,6 +246,17 @@ impl GovorunApp {
             new_rule_to: String::new(),
             start_minimized,
             minimized_applied: false,
+            frame_count: 0,
+            capture_was_active: false,
+            capture_prev_poll: PolledKeyState::default(),
+            capture_pending_poll_mod: None,
+            manual_ctrl: initial_settings.hotkey.ctrl,
+            manual_alt: initial_settings.hotkey.alt,
+            manual_shift: initial_settings.hotkey.shift,
+            manual_win: initial_settings.hotkey.win,
+            manual_vk: initial_settings.hotkey.vk_code,
+            manual_mod_only: initial_settings.hotkey.is_modifier_only,
+            manual_synced_hotkey: Some(initial_settings.hotkey),
             logo_texture,
         }
     }
@@ -230,20 +265,26 @@ impl GovorunApp {
 
 impl eframe::App for GovorunApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.start_minimized && !self.minimized_applied {
+        self.frame_count = self.frame_count.saturating_add(1);
+
+        // Hide on frame >= 2 for `--minimized` so eframe 0.31's own first-frame set_visible(true)
+        // does not override our hide request.
+        if self.start_minimized && !self.minimized_applied && self.frame_count >= 2 {
             self.minimized_applied = true;
             self.window_visible.store(false, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             win_util::hide_window(self.hwnd_raw.load(Ordering::SeqCst));
             return;
         }
 
         // Intercept window close (X button): minimize to system tray unless explicit Quit.
-        // Note: intentionally avoid ViewportCommand::Visible(false) on Windows due to eframe/egui#5229
-        // freezing mouse input when restoring the window from tray; our IsWindowVisible + sleep guard
-        // keeps hidden CPU usage at ~0% while preserving full UI responsiveness.
         if ctx.input(|i| i.viewport().close_requested()) {
             if !self.should_quit.load(Ordering::SeqCst) {
+                let _ = self
+                    .cmd_tx
+                    .send(CoreCommand::CancelCaptureHotkey("WindowHidden"));
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 self.window_visible.store(false, Ordering::SeqCst);
                 win_util::hide_window(self.hwnd_raw.load(Ordering::SeqCst));
                 return;
@@ -266,11 +307,9 @@ impl eframe::App for GovorunApp {
             }
         }
 
-        // Guard against eframe/winit hidden-window no-VSync 100% CPU spin on Windows
         let visible = win_util::is_window_visible(self.hwnd_raw.load(Ordering::SeqCst));
         self.window_visible.store(visible, Ordering::SeqCst);
         if !visible && !self.should_quit.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(80));
             return;
         }
 
@@ -280,6 +319,120 @@ impl eframe::App for GovorunApp {
             };
             UiSnapshot::from(&*guard)
         };
+
+        // Sync manual hotkey builder fields whenever stored hotkey changes externally
+        if self.manual_synced_hotkey.as_ref() != Some(&snap.settings.hotkey) {
+            self.manual_ctrl = snap.settings.hotkey.ctrl;
+            self.manual_alt = snap.settings.hotkey.alt;
+            self.manual_shift = snap.settings.hotkey.shift;
+            self.manual_win = snap.settings.hotkey.win;
+            self.manual_vk = snap.settings.hotkey.vk_code;
+            self.manual_mod_only = snap.settings.hotkey.is_modifier_only;
+            self.manual_synced_hotkey = Some(snap.settings.hotkey.clone());
+        }
+
+        // Independent local capture channels (Channel A: egui window events, Channel B: GetAsyncKeyState poll)
+        // in addition to Channel C (global WH_KEYBOARD_LL hook) so hotkey capture NEVER fails!
+        if snap.is_capturing_hotkey {
+            ctx.request_repaint_after(Duration::from_millis(20));
+            let curr_poll = hotkey::poll_capture_snapshot();
+            if !self.capture_was_active {
+                self.capture_was_active = true;
+                self.capture_prev_poll = curr_poll;
+                self.capture_pending_poll_mod = None;
+            } else {
+                let mut captured_local: Option<(HotkeySpec, &'static str)> = None;
+                let mut cancelled_local: Option<&'static str> = None;
+
+                // Channel A: native egui window key events
+                ctx.input(|i| {
+                    for ev in &i.events {
+                        if let egui::Event::Key {
+                            key,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } = ev
+                        {
+                            if *key == egui::Key::Escape {
+                                cancelled_local = Some("WindowEgui");
+                                break;
+                            }
+                            if let Some(vk) = egui_key_to_vk(*key) {
+                                captured_local = Some((
+                                    HotkeySpec {
+                                        vk_code: vk,
+                                        ctrl: modifiers.ctrl || curr_poll.ctrl(),
+                                        alt: modifiers.alt || curr_poll.alt(),
+                                        shift: modifiers.shift || curr_poll.shift(),
+                                        win: curr_poll.win(),
+                                        is_modifier_only: false,
+                                    },
+                                    "WindowEgui",
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                });
+
+                // Channel B: direct OS GetAsyncKeyState polling (bypasses any conflicting WH_KEYBOARD_LL)
+                if captured_local.is_none() && cancelled_local.is_none() {
+                    if curr_poll.esc && !self.capture_prev_poll.esc {
+                        cancelled_local = Some("Poll");
+                    } else if let Some(vk) = curr_poll.main_vk {
+                        if self.capture_prev_poll.main_vk != Some(vk) {
+                            captured_local = Some((
+                                HotkeySpec {
+                                    vk_code: vk,
+                                    ctrl: curr_poll.ctrl(),
+                                    alt: curr_poll.alt(),
+                                    shift: curr_poll.shift(),
+                                    win: curr_poll.win(),
+                                    is_modifier_only: false,
+                                },
+                                "Poll",
+                            ));
+                        }
+                    } else {
+                        let prev_mods = self.capture_prev_poll.active_modifier_vks();
+                        let curr_mods = curr_poll.active_modifier_vks();
+                        if curr_mods.len() == 1 && !prev_mods.contains(&curr_mods[0]) {
+                            self.capture_pending_poll_mod = Some(curr_mods[0]);
+                        } else if let Some(pending_vk) = self.capture_pending_poll_mod {
+                            if !curr_mods.contains(&pending_vk) && curr_mods.is_empty() {
+                                captured_local = Some((
+                                    HotkeySpec {
+                                        vk_code: pending_vk,
+                                        ctrl: false,
+                                        alt: false,
+                                        shift: false,
+                                        win: false,
+                                        is_modifier_only: true,
+                                    },
+                                    "Poll",
+                                ));
+                                self.capture_pending_poll_mod = None;
+                            }
+                        }
+                    }
+                }
+
+                self.capture_prev_poll = curr_poll;
+
+                if let Some(src) = cancelled_local {
+                    let _ = self.cmd_tx.send(CoreCommand::CancelCaptureHotkey(src));
+                } else if let Some((spec, src)) = captured_local {
+                    let _ = self
+                        .cmd_tx
+                        .send(CoreCommand::CaptureHotkeyResult { spec, source: src });
+                }
+            }
+        } else {
+            self.capture_was_active = false;
+            self.capture_pending_poll_mod = None;
+        }
 
         // Top header bar
         egui::TopBottomPanel::top("header_bar")
@@ -478,10 +631,18 @@ impl GovorunApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if snap.is_capturing_hotkey {
                         if ui.button("Отмена (Esc)").clicked() {
-                            let _ = self.cmd_tx.send(CoreCommand::SetCaptureHotkey(false));
+                            let _ = self
+                                .cmd_tx
+                                .send(CoreCommand::CancelCaptureHotkey("UserButton"));
                         }
+                        let held = self.capture_prev_poll.held_modifiers_label();
+                        let hint = if held.is_empty() {
+                            "Нажмите клавишу или сочетание…".to_string()
+                        } else {
+                            format!("Зажато: {held} + …")
+                        };
                         ui.label(
-                            egui::RichText::new("Нажмите клавишу или сочетание…")
+                            egui::RichText::new(hint)
                                 .color(egui::Color32::from_rgb(251, 191, 36)),
                         );
                     } else if ui.button("Записать клавишу").clicked() {
@@ -500,11 +661,90 @@ impl GovorunApp {
                 for (name, preset) in HotkeySpec::presets() {
                     let active = settings.hotkey == preset;
                     if ui.selectable_label(active, name).clicked() {
-                        settings.hotkey = preset;
-                        changed = true;
+                        let _ = self.cmd_tx.send(CoreCommand::SetHotkeyDirect {
+                            spec: preset,
+                            source: "Preset",
+                        });
                     }
                 }
             });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("Выбрать вручную:")
+                        .size(12.0)
+                        .color(egui::Color32::from_rgb(150, 160, 180)),
+                );
+                ui.add_enabled(!self.manual_mod_only, egui::Checkbox::new(&mut self.manual_ctrl, "Ctrl"));
+                ui.add_enabled(!self.manual_mod_only, egui::Checkbox::new(&mut self.manual_alt, "Alt"));
+                ui.add_enabled(!self.manual_mod_only, egui::Checkbox::new(&mut self.manual_shift, "Shift"));
+                ui.add_enabled(!self.manual_mod_only, egui::Checkbox::new(&mut self.manual_win, "Win"));
+
+                let choices = HotkeySpec::manual_key_choices();
+                let current_label = choices
+                    .iter()
+                    .find(|(_, vk, mo)| *vk == self.manual_vk && *mo == self.manual_mod_only)
+                    .map(|(lbl, _, _)| lbl.clone())
+                    .unwrap_or_else(|| crate::settings::vk_display_name(self.manual_vk));
+
+                egui::ComboBox::from_id_salt("manual_hotkey_vk_combo")
+                    .width(175.0)
+                    .selected_text(current_label)
+                    .show_ui(ui, |ui| {
+                        for (lbl, vk, mod_only) in &choices {
+                            let sel = self.manual_vk == *vk && self.manual_mod_only == *mod_only;
+                            if ui.selectable_label(sel, lbl).clicked() {
+                                self.manual_vk = *vk;
+                                self.manual_mod_only = *mod_only;
+                                if *mod_only {
+                                    self.manual_ctrl = false;
+                                    self.manual_alt = false;
+                                    self.manual_shift = false;
+                                    self.manual_win = false;
+                                }
+                            }
+                        }
+                    });
+
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Применить")
+                                .color(egui::Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(egui::Color32::from_rgb(37, 99, 235)),
+                    )
+                    .clicked()
+                {
+                    let spec = HotkeySpec {
+                        vk_code: self.manual_vk,
+                        ctrl: if self.manual_mod_only { false } else { self.manual_ctrl },
+                        alt: if self.manual_mod_only { false } else { self.manual_alt },
+                        shift: if self.manual_mod_only { false } else { self.manual_shift },
+                        win: if self.manual_mod_only { false } else { self.manual_win },
+                        is_modifier_only: self.manual_mod_only,
+                    };
+                    let _ = self.cmd_tx.send(CoreCommand::SetHotkeyDirect {
+                        spec,
+                        source: "Manual",
+                    });
+                }
+            });
+
+            if let Some((msg, is_err)) = &snap.hotkey_feedback {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(msg)
+                        .size(12.0)
+                        .color(if *is_err {
+                            egui::Color32::from_rgb(248, 113, 113)
+                        } else {
+                            egui::Color32::from_rgb(56, 211, 159)
+                        }),
+                );
+            }
 
             ui.add_space(8.0);
             ui.separator();
@@ -1143,6 +1383,7 @@ struct UiSnapshot {
     launch_at_login: bool,
     launch_at_login_error: Option<String>,
     is_capturing_hotkey: bool,
+    hotkey_feedback: Option<(String, bool)>,
     is_checking_updates: bool,
     downloading_model_id: Option<String>,
     download_progress: f32,
@@ -1176,6 +1417,7 @@ impl From<&SharedUiState> for UiSnapshot {
             launch_at_login: s.launch_at_login,
             launch_at_login_error: s.launch_at_login_error.clone(),
             is_capturing_hotkey: s.is_capturing_hotkey,
+            hotkey_feedback: s.hotkey_feedback.clone(),
             is_checking_updates: s.is_checking_updates,
             downloading_model_id: s.downloading_model_id.clone(),
             download_progress: s.download_progress,
@@ -1227,6 +1469,50 @@ fn spawn_core_worker(
             }
 
             let mut phase = DictationPhase::LoadingModel;
+            let mut is_capturing = false;
+
+            let commit_hotkey = |store: &mut SettingsStore,
+                                 hotkey: &HotkeyMonitor,
+                                 shared: &Arc<Mutex<SharedUiState>>,
+                                 egui_ctx: &egui::Context,
+                                 spec: HotkeySpec,
+                                 source: &str,
+                                 external_capture: bool| {
+                let diag_snap = hotkey::take_capture_diag();
+                if external_capture {
+                    let main_vk = if spec.is_modifier_only {
+                        None
+                    } else {
+                        Some(spec.vk_code)
+                    };
+                    hotkey.finish_external_capture(main_vk);
+                } else if source == "Preset" || source == "Manual" {
+                    hotkey.set_capture_mode(false);
+                }
+                store.settings.hotkey = spec.clone();
+                let save_res = store.save_settings();
+                hotkey.configure(spec.clone(), store.settings.trigger_mode);
+                let label = spec.display_name();
+                let feedback = match &save_res {
+                    Ok(()) => {
+                        diag::log(format!(
+                            "Hotkey saved (source={source}, hook_events={}, lock_misses={}): '{label}'",
+                            diag_snap.hook_events, diag_snap.lock_misses
+                        ));
+                        (format!("Сохранено: {label}"), false)
+                    }
+                    Err(err) => {
+                        diag::log(format!("ERROR: {err}"));
+                        (err.clone(), true)
+                    }
+                };
+                if let Ok(mut st) = shared.lock() {
+                    st.settings = store.settings.clone();
+                    st.is_capturing_hotkey = false;
+                    st.hotkey_feedback = Some(feedback);
+                }
+                egui_ctx.request_repaint();
+            };
 
             let update_ui = |shared: &Arc<Mutex<SharedUiState>>,
                              phase: &DictationPhase,
@@ -1496,38 +1782,94 @@ fn spawn_core_worker(
                             }
                         }
                         HotkeyEvent::Captured(spec) => {
-                            store.settings.hotkey = spec.clone();
-                            store.save_settings();
-                            hotkey.configure(spec, store.settings.trigger_mode);
-                            if let Ok(mut st) = shared.lock() {
-                                st.settings = store.settings.clone();
-                                st.is_capturing_hotkey = false;
+                            if is_capturing {
+                                is_capturing = false;
+                                commit_hotkey(
+                                    &mut store,
+                                    &hotkey,
+                                    &shared,
+                                    &egui_ctx,
+                                    spec,
+                                    "Hook",
+                                    false,
+                                );
                             }
-                            egui_ctx.request_repaint();
                         }
                         HotkeyEvent::CaptureCancelled => {
-                            diag::log("Hotkey capture cancelled (Esc)");
+                            if is_capturing {
+                                is_capturing = false;
+                                let d = hotkey::take_capture_diag();
+                                diag::log(format!(
+                                    "Hotkey capture cancelled (source=HookEsc, hook_events={}, lock_misses={})",
+                                    d.hook_events, d.lock_misses
+                                ));
+                                if let Ok(mut st) = shared.lock() {
+                                    st.is_capturing_hotkey = false;
+                                }
+                                egui_ctx.request_repaint();
+                            }
+                        }
+                    }
+                    }
+                    CoreCommand::SetHotkeyDirect { spec, source } => {
+                        is_capturing = false;
+                        commit_hotkey(
+                            &mut store,
+                            &hotkey,
+                            &shared,
+                            &egui_ctx,
+                            spec,
+                            source,
+                            false,
+                        );
+                    }
+                    CoreCommand::CaptureHotkeyResult { spec, source } => {
+                        if is_capturing {
+                            is_capturing = false;
+                            commit_hotkey(
+                                &mut store,
+                                &hotkey,
+                                &shared,
+                                &egui_ctx,
+                                spec,
+                                source,
+                                true,
+                            );
+                        }
+                    }
+                    CoreCommand::CancelCaptureHotkey(reason) => {
+                        if is_capturing {
+                            is_capturing = false;
+                            let d = hotkey::take_capture_diag();
+                            hotkey.set_capture_mode(false);
+                            diag::log(format!(
+                                "Hotkey capture cancelled (reason={reason}, hook_events={}, lock_misses={})",
+                                d.hook_events, d.lock_misses
+                            ));
                             if let Ok(mut st) = shared.lock() {
                                 st.is_capturing_hotkey = false;
                             }
                             egui_ctx.request_repaint();
                         }
-                    }
                     }
                     CoreCommand::ApplySettings(new_settings) => {
                         let model_changed =
                             new_settings.active_model_id != store.settings.active_model_id;
+                        let hotkey_changed = new_settings.hotkey != store.settings.hotkey
+                            || new_settings.trigger_mode != store.settings.trigger_mode;
                         store.settings = new_settings;
-                        store.save_settings();
-                        hotkey.set_capture_mode(false);
-                        hotkey.configure(
-                            store.settings.hotkey.clone(),
-                            store.settings.trigger_mode,
-                        );
+                        if let Err(err) = store.save_settings() {
+                            diag::log(format!("ERROR: {err}"));
+                        }
+                        if hotkey_changed {
+                            hotkey.configure(
+                                store.settings.hotkey.clone(),
+                                store.settings.trigger_mode,
+                            );
+                        }
                         hud.configure(store.settings.hud_position, store.settings.hud_animation);
                         if let Ok(mut st) = shared.lock() {
                             st.settings = store.settings.clone();
-                            st.is_capturing_hotkey = false;
                         }
                         if model_changed {
                             let _ = cmd_tx.send(CoreCommand::ReloadEngine);
@@ -1536,7 +1878,9 @@ fn spawn_core_worker(
                     }
                     CoreCommand::SwitchModel(id) => {
                         store.settings.active_model_id = id;
-                        store.save_settings();
+                        if let Err(err) = store.save_settings() {
+                            diag::log(format!("ERROR: {err}"));
+                        }
                         if let Ok(mut st) = shared.lock() {
                             st.settings = store.settings.clone();
                         }
@@ -1591,7 +1935,9 @@ fn spawn_core_worker(
                             {
                                 store.settings.language_code =
                                     choices.first().map(|c| c.code.clone()).unwrap_or_default();
-                                store.save_settings();
+                                if let Err(err) = store.save_settings() {
+                                    diag::log(format!("ERROR: {err}"));
+                                }
                             }
                             let langs = meta.available_languages.join(", ");
                             diag::log(format!(
@@ -1737,10 +2083,14 @@ fn spawn_core_worker(
                         egui_ctx.request_repaint();
                     }
                     CoreCommand::SetCaptureHotkey(capture) => {
+                        is_capturing = capture;
                         diag::log(format!("Hotkey capture mode: {capture}"));
                         hotkey.set_capture_mode(capture);
                         if let Ok(mut st) = shared.lock() {
                             st.is_capturing_hotkey = capture;
+                            if capture {
+                                st.hotkey_feedback = None;
+                            }
                         }
                         egui_ctx.request_repaint();
                     }
@@ -1893,7 +2243,9 @@ fn spawn_core_worker(
                                     {
                                         if model.id != "silero_vad" {
                                             store.settings.active_model_id = model.id.clone();
-                                            store.save_settings();
+                                            if let Err(err) = store.save_settings() {
+                                                diag::log(format!("ERROR: {err}"));
+                                            }
                                             st.settings = store.settings.clone();
                                         }
                                         reload = true;
@@ -2000,4 +2352,69 @@ fn extract_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
 #[cfg(not(windows))]
 fn extract_hwnd(_cc: &eframe::CreationContext<'_>) -> isize {
     0
+}
+
+fn egui_key_to_vk(key: egui::Key) -> Option<u32> {
+    use egui::Key;
+    let vk = match key {
+        Key::A => 0x41,
+        Key::B => 0x42,
+        Key::C => 0x43,
+        Key::D => 0x44,
+        Key::E => 0x45,
+        Key::F => 0x46,
+        Key::G => 0x47,
+        Key::H => 0x48,
+        Key::I => 0x49,
+        Key::J => 0x4A,
+        Key::K => 0x4B,
+        Key::L => 0x4C,
+        Key::M => 0x4D,
+        Key::N => 0x4E,
+        Key::O => 0x4F,
+        Key::P => 0x50,
+        Key::Q => 0x51,
+        Key::R => 0x52,
+        Key::S => 0x53,
+        Key::T => 0x54,
+        Key::U => 0x55,
+        Key::V => 0x56,
+        Key::W => 0x57,
+        Key::X => 0x58,
+        Key::Y => 0x59,
+        Key::Z => 0x5A,
+        Key::Num0 => 0x30,
+        Key::Num1 => 0x31,
+        Key::Num2 => 0x32,
+        Key::Num3 => 0x33,
+        Key::Num4 => 0x34,
+        Key::Num5 => 0x35,
+        Key::Num6 => 0x36,
+        Key::Num7 => 0x37,
+        Key::Num8 => 0x38,
+        Key::Num9 => 0x39,
+        Key::F1 => 0x70,
+        Key::F2 => 0x71,
+        Key::F3 => 0x72,
+        Key::F4 => 0x73,
+        Key::F5 => 0x74,
+        Key::F6 => 0x75,
+        Key::F7 => 0x76,
+        Key::F8 => 0x77,
+        Key::F9 => 0x78,
+        Key::F10 => 0x79,
+        Key::F11 => 0x7A,
+        Key::F12 => 0x7B,
+        Key::Space => 0x20,
+        Key::Tab => 0x09,
+        Key::Insert => 0x2D,
+        Key::Delete => 0x2E,
+        Key::Home => 0x24,
+        Key::End => 0x23,
+        Key::PageUp => 0x21,
+        Key::PageDown => 0x22,
+        Key::Backtick => 0xC0,
+        _ => return None,
+    };
+    Some(vk)
 }

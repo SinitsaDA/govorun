@@ -32,6 +32,89 @@ pub enum HotkeyEvent {
     HookVerified { injected: bool },
 }
 
+/// Snapshot of currently pressed keys read directly from the OS (`GetAsyncKeyState`).
+/// Used by the Settings UI during hotkey capture as a fallback independent of `WH_KEYBOARD_LL`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PolledKeyState {
+    pub lctrl: bool,
+    pub rctrl: bool,
+    pub lalt: bool,
+    pub ralt: bool,
+    pub lshift: bool,
+    pub rshift: bool,
+    pub lwin: bool,
+    pub rwin: bool,
+    pub main_vk: Option<u32>,
+    pub esc: bool,
+}
+
+impl PolledKeyState {
+    pub fn ctrl(&self) -> bool {
+        self.lctrl || self.rctrl
+    }
+    pub fn alt(&self) -> bool {
+        self.lalt || self.ralt
+    }
+    pub fn shift(&self) -> bool {
+        self.lshift || self.rshift
+    }
+    pub fn win(&self) -> bool {
+        self.lwin || self.rwin
+    }
+
+    pub fn active_modifier_vks(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        if self.lctrl {
+            out.push(VK_LCONTROL_U32);
+        }
+        if self.rctrl {
+            out.push(VK_RCONTROL_U32);
+        }
+        if self.lalt {
+            out.push(VK_LMENU_U32);
+        }
+        if self.ralt {
+            out.push(VK_RMENU_U32);
+        }
+        if self.lshift {
+            out.push(VK_LSHIFT_U32);
+        }
+        if self.rshift {
+            out.push(VK_RSHIFT_U32);
+        }
+        if self.lwin {
+            out.push(VK_LWIN_U32);
+        }
+        if self.rwin {
+            out.push(VK_RWIN_U32);
+        }
+        out
+    }
+
+    pub fn held_modifiers_label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl() {
+            parts.push("Ctrl");
+        }
+        if self.alt() {
+            parts.push("Alt");
+        }
+        if self.shift() {
+            parts.push("Shift");
+        }
+        if self.win() {
+            parts.push("Win");
+        }
+        parts.join(" + ")
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CaptureDiag {
+    pub hook_events: u64,
+    pub lock_misses: u64,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct PhysMods {
     ctrl: bool,
@@ -105,8 +188,6 @@ impl TrackedMods {
             return;
         };
         let elapsed = now.saturating_duration_since(ts);
-        // For physical keyboards, trust OS state after 450 ms; for remote/injected input
-        // (Aspia/RDP where GetAsyncKeyState may lag), wait 4 s of modifier inactivity.
         let threshold = if injected {
             Duration::from_secs(4)
         } else {
@@ -145,6 +226,9 @@ impl TrackedMods {
     fn win(&self) -> bool {
         self.lwin || self.rwin
     }
+    fn any(&self) -> bool {
+        self.ctrl() || self.alt() || self.shift() || self.win()
+    }
 }
 
 #[inline]
@@ -169,15 +253,26 @@ fn normalize_vk(vk: u32, flags: u32) -> u32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureState {
+    Idle,
+    WaitingForInput,
+    /// Suppress auto-repeat and trailing key-ups until the just-captured keys are released
+    WaitingForRelease {
+        main_vk: Option<u32>,
+        since: Instant,
+    },
+}
+
 struct HookState {
     spec: HotkeySpec,
     mode: TriggerMode,
-    capture_mode: bool,
+    capture_state: CaptureState,
     is_recording: bool,
     trigger_held: bool,
     last_trigger_down: Option<Instant>,
     capture_pending_modifier: Option<u32>,
-    capture_swallow_up_vk: Option<u32>,
+    swallow_up_vk: Option<u32>,
     mods: TrackedMods,
     capture_mods: TrackedMods,
 }
@@ -187,12 +282,12 @@ impl Default for HookState {
         Self {
             spec: HotkeySpec::default(),
             mode: TriggerMode::default(),
-            capture_mode: false,
+            capture_state: CaptureState::Idle,
             is_recording: false,
             trigger_held: false,
             last_trigger_down: None,
             capture_pending_modifier: None,
-            capture_swallow_up_vk: None,
+            swallow_up_vk: None,
             mods: TrackedMods::default(),
             capture_mods: TrackedMods::default(),
         }
@@ -218,7 +313,6 @@ impl HookState {
         let was_mod = HotkeySpec::is_modifier_vk(vk);
         let injected = (flags & LLKHF_INJECTED) != 0;
 
-        // Always keep tracked modifiers updated
         if was_mod {
             if is_down {
                 self.mods.update(vk, true, now);
@@ -227,29 +321,65 @@ impl HookState {
             }
         }
 
-        // Swallow the trailing key-up of the key that just finished capture mode
-        if is_up && self.capture_swallow_up_vk == Some(vk) {
-            self.capture_swallow_up_vk = None;
+        if is_up && self.swallow_up_vk == Some(vk) {
+            self.swallow_up_vk = None;
             return KeyProcessOutcome {
                 swallow: true,
                 event: None,
             };
         }
 
+        // Wait until all keys from a just-finished capture are released (max 1.5s safety timeout)
+        if let CaptureState::WaitingForRelease { main_vk, since } = self.capture_state {
+            if now.saturating_duration_since(since) > Duration::from_millis(1500) {
+                self.capture_state = CaptureState::Idle;
+                self.capture_mods.reset();
+            } else {
+                if was_mod {
+                    if is_up {
+                        self.capture_mods.update(vk, false, now);
+                    }
+                    let done = main_vk.is_none() && !self.capture_mods.any();
+                    if done {
+                        self.capture_state = CaptureState::Idle;
+                    }
+                    return KeyProcessOutcome {
+                        swallow: true,
+                        event: None,
+                    };
+                }
+                if Some(vk) == main_vk {
+                    if is_up {
+                        let next_main = None;
+                        if !self.capture_mods.any() {
+                            self.capture_state = CaptureState::Idle;
+                        } else {
+                            self.capture_state = CaptureState::WaitingForRelease {
+                                main_vk: next_main,
+                                since,
+                            };
+                        }
+                    }
+                    return KeyProcessOutcome {
+                        swallow: true,
+                        event: None,
+                    };
+                }
+            }
+        }
+
         let mut swallow = false;
         let mut event = None;
 
-        if self.capture_mode {
+        if self.capture_state == CaptureState::WaitingForInput {
             if is_down {
                 if vk == VK_ESCAPE_U32 {
-                    self.capture_mode = false;
+                    self.capture_state = CaptureState::Idle;
                     self.capture_pending_modifier = None;
                     self.capture_mods.reset();
                     event = Some(HotkeyEvent::CaptureCancelled);
                     swallow = true;
                 } else if was_mod {
-                    // Track modifiers inside HookState because swallowing prevents Windows
-                    // from updating GetAsyncKeyState for these modifier keys!
                     self.capture_mods.update(vk, true, now);
                     self.capture_pending_modifier = Some(vk);
                     swallow = true;
@@ -264,10 +394,11 @@ impl HookState {
                         win: self.capture_mods.win() || phys.win,
                         is_modifier_only: false,
                     };
-                    self.capture_mode = false;
+                    self.capture_state = CaptureState::WaitingForRelease {
+                        main_vk: Some(vk),
+                        since: now,
+                    };
                     self.capture_pending_modifier = None;
-                    self.capture_mods.reset();
-                    self.capture_swallow_up_vk = Some(vk);
                     event = Some(HotkeyEvent::Captured(captured));
                     swallow = true;
                 }
@@ -282,7 +413,7 @@ impl HookState {
                         win: false,
                         is_modifier_only: true,
                     };
-                    self.capture_mode = false;
+                    self.capture_state = CaptureState::Idle;
                     self.capture_pending_modifier = None;
                     self.capture_mods.reset();
                     event = Some(HotkeyEvent::Captured(captured));
@@ -302,8 +433,6 @@ impl HookState {
         } else if self.spec.is_modifier_only {
             if vk == self.spec.vk_code {
                 if is_down {
-                    // Always swallow the configured modifier trigger (e.g. Right Alt / Right Ctrl)
-                    // so releasing Alt never activates the foreground window's Menu Bar.
                     swallow = true;
                     let stale = self.trigger_held
                         && !self.is_recording
@@ -336,7 +465,6 @@ impl HookState {
                         .last_trigger_down
                         .is_some_and(|t| now.saturating_duration_since(t) > Duration::from_millis(700));
                 if self.trigger_held && !stale {
-                    // Swallow OS key auto-repeat while holding the hotkey
                     self.last_trigger_down = Some(now);
                     swallow = true;
                 } else {
@@ -367,8 +495,6 @@ impl HookState {
                 }
             }
         } else if is_up && was_mod && self.trigger_held && self.mode == TriggerMode::Hold {
-            // If user releases a required modifier before releasing the main key (e.g. releases Alt
-            // slightly before releasing A in Alt+A Hold mode), cleanly stop recording right away.
             let required_mod_released = (self.spec.ctrl && !self.mods.ctrl())
                 || (self.spec.alt && !self.mods.alt())
                 || (self.spec.shift && !self.mods.shift())
@@ -376,7 +502,7 @@ impl HookState {
             if required_mod_released {
                 self.trigger_held = false;
                 self.last_trigger_down = None;
-                self.capture_swallow_up_vk = Some(self.spec.vk_code);
+                self.swallow_up_vk = Some(self.spec.vk_code);
                 event = Some(HotkeyEvent::TriggerUp);
             }
         }
@@ -390,7 +516,7 @@ mod imp {
     use super::*;
     use crate::diag;
     use std::ptr;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc::{self, Sender};
     use std::sync::{Mutex, OnceLock};
     use std::thread;
@@ -410,6 +536,8 @@ mod imp {
     static EVENT_TX: OnceLock<Mutex<Option<Sender<HotkeyEvent>>>> = OnceLock::new();
     static STARTED: AtomicBool = AtomicBool::new(false);
     static FIRST_KEY_LOGGED: AtomicBool = AtomicBool::new(false);
+    static CAPTURE_HOOK_EVENTS: AtomicU64 = AtomicU64::new(0);
+    static CAPTURE_LOCK_MISSES: AtomicU64 = AtomicU64::new(0);
 
     fn state() -> &'static Mutex<HookState> {
         HOOK_STATE.get_or_init(|| Mutex::new(HookState::default()))
@@ -440,9 +568,55 @@ mod imp {
         }
     }
 
+    pub fn poll_capture_snapshot() -> PolledKeyState {
+        let mut s = PolledKeyState {
+            lctrl: vk_is_physically_down(VK_LCONTROL),
+            rctrl: vk_is_physically_down(VK_RCONTROL),
+            lalt: vk_is_physically_down(VK_LMENU),
+            ralt: vk_is_physically_down(VK_RMENU),
+            lshift: vk_is_physically_down(VK_LSHIFT),
+            rshift: vk_is_physically_down(VK_RSHIFT),
+            lwin: vk_is_physically_down(VK_LWIN),
+            rwin: vk_is_physically_down(VK_RWIN),
+            esc: vk_is_physically_down(VK_ESCAPE_U32 as u16),
+            main_vk: None,
+        };
+
+        // Scan standard non-modifier keys (letters, digits, F1-F24, Space, navigation, OEM)
+        const SCAN_RANGES: &[(u16, u16)] = &[
+            (0x41, 0x5A), // A-Z
+            (0x30, 0x39), // 0-9
+            (0x70, 0x87), // F1-F24
+            (0x20, 0x20), // Space
+            (0x09, 0x09), // Tab
+            (0x13, 0x14), // Pause, CapsLock
+            (0x21, 0x2E), // PgUp..Delete
+            (0x60, 0x69), // Num0-Num9
+            (0x91, 0x91), // ScrollLock
+            (0xBA, 0xC0), // OEM keys incl. ~ / Ё
+            (0xDB, 0xDF), // OEM brackets/backslash
+        ];
+        'outer: for &(start, end) in SCAN_RANGES {
+            for vk in start..=end {
+                if vk_is_physically_down(vk) {
+                    s.main_vk = Some(vk as u32);
+                    break 'outer;
+                }
+            }
+        }
+        s
+    }
+
+    pub fn take_capture_diag() -> CaptureDiag {
+        CaptureDiag {
+            hook_events: CAPTURE_HOOK_EVENTS.swap(0, Ordering::Relaxed),
+            lock_misses: CAPTURE_LOCK_MISSES.swap(0, Ordering::Relaxed),
+        }
+    }
+
     /// Low-level Windows keyboard hook.
     /// CRITICAL: Must return immediately (< 1 ms) and NEVER call UI/egui/blocking I/O
-    /// so Windows never hits LowLevelHooksTimeout (300 ms) and silently removes the hook.
+    /// so Windows never hits LowLevelHooksTimeout and silently removes the hook.
     unsafe extern "system" fn ll_keyboard_proc(
         code: i32,
         wparam: WPARAM,
@@ -476,11 +650,15 @@ mod imp {
                 let mut swallow = false;
                 let mut event_to_emit = None;
 
-                // Use try_lock so the hook can NEVER stall waiting on another thread
                 if let Ok(mut st) = state().try_lock() {
+                    if st.capture_state == CaptureState::WaitingForInput {
+                        CAPTURE_HOOK_EVENTS.fetch_add(1, Ordering::Relaxed);
+                    }
                     let out = st.process_key(kb.vkCode, flags, is_down, is_up, phys, now);
                     swallow = out.swallow;
                     event_to_emit = out.event;
+                } else {
+                    CAPTURE_LOCK_MISSES.fetch_add(1, Ordering::Relaxed);
                 }
 
                 // Send strictly AFTER dropping HOOK_STATE lock, via non-blocking channel!
@@ -527,7 +705,6 @@ mod imp {
                 *slot = Some(tx);
             }
 
-            // Dedicated event-dispatch thread completely decoupled from WH_KEYBOARD_LL
             thread::Builder::new()
                 .name("govorun-hotkey-dispatch".into())
                 .spawn(move || {
@@ -573,22 +750,24 @@ mod imp {
         }
 
         pub fn configure(&self, spec: HotkeySpec, mode: TriggerMode) {
+            let log_msg = format!(
+                "Hotkey configured: '{}' (vk=0x{:02X}, ctrl={}, alt={}, shift={}, win={}, mod_only={}), mode={mode:?}",
+                spec.display_name(),
+                spec.vk_code,
+                spec.ctrl,
+                spec.alt,
+                spec.shift,
+                spec.win,
+                spec.is_modifier_only
+            );
+            // Keep critical section tiny — NEVER do disk I/O (diag::log) while holding HOOK_STATE!
             if let Ok(mut st) = state().lock() {
-                diag::log(format!(
-                    "Hotkey configured: '{}' (vk=0x{:02X}, ctrl={}, alt={}, shift={}, win={}, mod_only={}), mode={mode:?}",
-                    spec.display_name(),
-                    spec.vk_code,
-                    spec.ctrl,
-                    spec.alt,
-                    spec.shift,
-                    spec.win,
-                    spec.is_modifier_only
-                ));
                 st.spec = spec;
                 st.mode = mode;
                 st.trigger_held = false;
                 st.last_trigger_down = None;
             }
+            diag::log(log_msg);
         }
 
         pub fn set_recording(&self, recording: bool) {
@@ -598,11 +777,31 @@ mod imp {
         }
 
         pub fn set_capture_mode(&self, capture: bool) {
+            if capture {
+                CAPTURE_HOOK_EVENTS.store(0, Ordering::Relaxed);
+                CAPTURE_LOCK_MISSES.store(0, Ordering::Relaxed);
+            }
             if let Ok(mut st) = state().lock() {
-                st.capture_mode = capture;
+                st.capture_state = if capture {
+                    CaptureState::WaitingForInput
+                } else {
+                    CaptureState::Idle
+                };
                 st.capture_pending_modifier = None;
-                st.capture_swallow_up_vk = None;
+                st.swallow_up_vk = None;
                 st.capture_mods.reset();
+            }
+        }
+
+        /// Called when the Settings UI captured a hotkey via window/egui/polling channel
+        /// so the global hook suppresses trailing key-ups and never triggers dictation accidentally.
+        pub fn finish_external_capture(&self, main_vk: Option<u32>) {
+            if let Ok(mut st) = state().lock() {
+                st.capture_state = CaptureState::WaitingForRelease {
+                    main_vk,
+                    since: Instant::now(),
+                };
+                st.capture_pending_modifier = None;
             }
         }
     }
@@ -611,6 +810,14 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::*;
+
+    pub fn poll_capture_snapshot() -> PolledKeyState {
+        PolledKeyState::default()
+    }
+
+    pub fn take_capture_diag() -> CaptureDiag {
+        CaptureDiag::default()
+    }
 
     pub struct HotkeyMonitor;
 
@@ -626,19 +833,20 @@ mod imp {
         pub fn configure(&self, _spec: HotkeySpec, _mode: TriggerMode) {}
         pub fn set_recording(&self, _recording: bool) {}
         pub fn set_capture_mode(&self, _capture: bool) {}
+        pub fn finish_external_capture(&self, _main_vk: Option<u32>) {}
     }
 }
 
-pub use imp::HotkeyMonitor;
+pub use imp::{HotkeyMonitor, poll_capture_snapshot, take_capture_diag};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn captures_alt_plus_a_even_when_phys_state_is_false() {
+    fn captures_alt_plus_a_and_suppresses_repeat_until_release() {
         let mut st = HookState::default();
-        st.capture_mode = true;
+        st.capture_state = CaptureState::WaitingForInput;
         let t = Instant::now();
         let no_phys = PhysMods::default();
 
@@ -650,24 +858,28 @@ mod tests {
         // Press 'A' (0x41) while Alt is held -> must capture Alt + A!
         let r2 = st.process_key(0x41, LLKHF_INJECTED, true, false, no_phys, t);
         assert!(r2.swallow);
-        assert_eq!(
-            r2.event,
-            Some(HotkeyEvent::Captured(HotkeySpec {
-                vk_code: 0x41,
-                ctrl: false,
-                alt: true,
-                shift: false,
-                win: false,
-                is_modifier_only: false,
-            }))
-        );
-        assert!(!st.capture_mode);
+        let captured = HotkeySpec {
+            vk_code: 0x41,
+            ctrl: false,
+            alt: true,
+            shift: false,
+            win: false,
+            is_modifier_only: false,
+        };
+        assert_eq!(r2.event, Some(HotkeyEvent::Captured(captured.clone())));
+        st.spec = captured;
 
-        // Trailing 'A' key-up is swallowed, Alt key-up resets modifier state
+        // Auto-repeat of 'A' while user hasn't released keys must NOT start dictation
+        let r_rep = st.process_key(0x41, LLKHF_INJECTED, true, false, no_phys, t);
+        assert!(r_rep.swallow);
+        assert!(r_rep.event.is_none());
+
+        // Releasing 'A' and 'Alt' completes WaitingForRelease cleanly
         let r3 = st.process_key(0x41, LLKHF_INJECTED, false, true, no_phys, t);
         assert!(r3.swallow);
         let r4 = st.process_key(VK_LMENU_U32, LLKHF_INJECTED, false, true, no_phys, t);
-        assert!(!r4.swallow);
+        assert!(r4.swallow);
+        assert_eq!(st.capture_state, CaptureState::Idle);
         assert!(!st.mods.alt());
     }
 
@@ -709,7 +921,7 @@ mod tests {
     #[test]
     fn captures_single_right_alt_and_handles_esc_cancel() {
         let mut st = HookState::default();
-        st.capture_mode = true;
+        st.capture_state = CaptureState::WaitingForInput;
         let t = Instant::now();
         let no_phys = PhysMods::default();
 
@@ -717,15 +929,16 @@ mod tests {
         let r_esc = st.process_key(VK_ESCAPE_U32, 0, true, false, no_phys, t);
         assert!(r_esc.swallow);
         assert_eq!(r_esc.event, Some(HotkeyEvent::CaptureCancelled));
-        assert!(!st.capture_mode);
+        assert_eq!(st.capture_state, CaptureState::Idle);
 
         // Single Right Alt press and release (using generic VK_MENU + LLKHF_EXTENDED)
-        st.capture_mode = true;
+        st.capture_state = CaptureState::WaitingForInput;
         let r1 = st.process_key(VK_MENU_U32, LLKHF_EXTENDED, true, false, no_phys, t);
         assert!(r1.swallow);
         assert!(r1.event.is_none());
         let r2 = st.process_key(VK_MENU_U32, LLKHF_EXTENDED, false, true, no_phys, t);
         assert!(r2.swallow);
         assert_eq!(r2.event, Some(HotkeyEvent::Captured(HotkeySpec::right_alt())));
+        assert_eq!(st.capture_state, CaptureState::Idle);
     }
 }
