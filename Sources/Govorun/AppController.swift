@@ -35,12 +35,29 @@ final class AppController: ObservableObject {
     }
     @Published var statusMessage: String = "Загрузка модели tinyasr…"
 
+    // v2.0.0: Audio file transcription state
+    @Published var isTranscribingFile: Bool = false
+    @Published var fileTranscribeProgress: Float = 0
+    @Published var fileTranscribeFileName: String = ""
+    @Published var fileTranscribeResult: String = ""
+    @Published var fileTranscribeError: String? = nil
+
+    // v2.0.0: Self-check & Local AI test state
+    @Published var selfCheckReport: [String] = []
+    @Published var isTestingLocalAI: Bool = false
+    @Published var localAITestStatus: String? = nil
+    @Published var localAITestOK: Bool = false
+
     private var cancellables: Set<AnyCancellable> = []
     private var recordingStartedAt: Date?
     private var durationTimer: Timer?
     private var previewTimer: Timer?
     private var currentLevel: Float = 0
     private var permissionPollTimer: Timer?
+    private var liveStreamTask: Task<Void, Never>?
+    private var liveSessionActive: Bool = false
+    private var liveSampleCursor: Int = 0
+    private var recordingFrontmostBundleID: String? = nil
 
     init() {
         refreshPermissions()
@@ -193,6 +210,114 @@ final class AppController: ObservableObject {
         floatingButton.resetPosition()
     }
 
+    func runSelfCheck() {
+        refreshPermissions()
+        refreshDevices()
+        var lines: [String] = []
+        if hasMicPermission {
+            let count = inputDevices.count
+            lines.append("✓ Микрофон: доступ разрешён (устройств: \(count))")
+        } else {
+            lines.append("✗ Микрофон: нет доступа — нажмите «Разрешить» выше")
+        }
+        if hasAccessibilityPermission {
+            lines.append("✓ Универсальный доступ: разрешён (авто-вставка ⌘V работает)")
+        } else {
+            lines.append("! Универсальный доступ: не выдан (текст будет копироваться в буфер)")
+        }
+        if case .idle = phase {
+            let langs = engine.availableLanguages.joined(separator: ", ")
+            lines.append("✓ Движок и модель: \(engine.loadedModelID) (\(langs)), \(engine.performanceCores) P-ядер")
+        } else {
+            lines.append("! Движок: \(statusMessage)")
+        }
+        let cfg = settingsStore.settings
+        lines.append("✓ Клавиша: \(cfg.hotkey.displayName) · режим: \(cfg.triggerMode.title)")
+        lines.append("✓ Живая расшифровка: \(cfg.streamingLivePreview ? "включена" : "выключена") · Профиль: \(cfg.activeProfile.shortTitle)")
+        if cfg.localAI.enabled {
+            let okHost = TextInserter.isLocalhostURL(cfg.localAI.endpointURL)
+            lines.append(okHost ? "✓ Локальный ИИ-редактор: включён (\(cfg.localAI.model))" : "✗ Локальный ИИ-редактор: нелокальный адрес заблокирован")
+        }
+        selfCheckReport = lines
+    }
+
+    func testLocalAI() {
+        guard !isTestingLocalAI else { return }
+        isTestingLocalAI = true
+        localAITestStatus = "Проверяю локальный ИИ-сервер…"
+        localAITestOK = false
+        let cfg = settingsStore.settings.localAI
+        Task {
+            let result = await TextInserter.testLocalAIConnection(config: cfg)
+            isTestingLocalAI = false
+            localAITestOK = result.ok
+            localAITestStatus = result.message
+        }
+    }
+
+    func transcribeAudioFile(url: URL) {
+        guard !isTranscribingFile else { return }
+        guard case .idle = phase else {
+            fileTranscribeError = "Дождитесь завершения загрузки модели или текущей диктовки."
+            return
+        }
+        isTranscribingFile = true
+        fileTranscribeProgress = 0.02
+        fileTranscribeFileName = url.lastPathComponent
+        fileTranscribeResult = ""
+        fileTranscribeError = nil
+
+        let cfg = settingsStore.settings
+        let langs = cfg.languageCode
+        let beam = UInt32(max(1, min(8, cfg.beamWidth)))
+
+        Task {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer {
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let decoded = try await AudioFileDecoder.decodeTo16kMono(url: url)
+                fileTranscribeProgress = 0.15
+                let res = try await engine.transcribe(
+                    samples: decoded.samples,
+                    languages: langs,
+                    beamWidth: beam
+                ) { [weak self] progress in
+                    let mapped = Float(0.15) + progress * Float(0.80)
+                    Task { @MainActor [weak self] in
+                        self?.fileTranscribeProgress = mapped
+                    }
+                }
+                var finalText = TextInserter.processDictatedText(res.text, settings: cfg, profile: .business)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if cfg.localAI.enabled && !finalText.isEmpty {
+                    finalText = await TextInserter.refineWithLocalAI(finalText, config: cfg.localAI)
+                }
+                fileTranscribeProgress = 1.0
+                fileTranscribeResult = finalText
+                isTranscribingFile = false
+
+                if !finalText.isEmpty {
+                    let record = DictationRecord(
+                        text: finalText,
+                        language: res.detectedLanguage,
+                        audioDurationSec: decoded.durationSec,
+                        recognitionTimeMs: res.elapsedMs
+                    )
+                    settingsStore.addRecord(record)
+                    statusMessage = "Файл расшифрован за \(res.elapsedMs) мс"
+                } else {
+                    fileTranscribeError = "В файле не обнаружена распознаваемая речь."
+                }
+            } catch {
+                isTranscribingFile = false
+                fileTranscribeProgress = 0
+                fileTranscribeError = error.localizedDescription
+            }
+        }
+    }
+
     func pasteLastDictation() {
         guard let last = settingsStore.history.first else { return }
         let cfg = settingsStore.settings
@@ -315,6 +440,10 @@ final class AppController: ObservableObject {
         do {
             recordingStartedAt = Date()
             currentLevel = 0
+            liveSampleCursor = 0
+            liveSessionActive = false
+            recordingFrontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+
             try recorder.start(
                 preferredMicUID: cfg.preferredMicUID,
                 avoidBluetooth: cfg.avoidBluetoothMic
@@ -335,6 +464,10 @@ final class AppController: ObservableObject {
                 hud.showRecording(level: 0.15, durationSec: 0, hotkeyHint: cfg.hotkey.shortBadge)
             }
 
+            if cfg.streamingLivePreview {
+                startLiveStreamingLoop(languages: cfg.languageCode, beam: UInt32(max(1, min(8, cfg.beamWidth))))
+            }
+
             durationTimer?.invalidate()
             durationTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                 Task { @MainActor in
@@ -352,10 +485,44 @@ final class AppController: ObservableObject {
         }
     }
 
+    private func startLiveStreamingLoop(languages: String, beam: UInt32) {
+        liveStreamTask?.cancel()
+        liveStreamTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.engine.startLiveSession(languages: languages, beamWidth: beam)
+                self.liveSessionActive = true
+            } catch {
+                self.liveSessionActive = false
+                return
+            }
+
+            while !Task.isCancelled && self.phase == .recording {
+                try? await Task.sleep(nanoseconds: 160_000_000)
+                if Task.isCancelled || self.phase != .recording { break }
+                var cursor = self.liveSampleCursor
+                let chunk = self.recorder.takeNewSamples(from: &cursor)
+                self.liveSampleCursor = cursor
+                if !chunk.isEmpty {
+                    let live = await self.engine.pushLiveChunk(chunk)
+                    if !Task.isCancelled && self.phase == .recording && !live.isEmpty {
+                        self.hud.setLiveText(live)
+                    }
+                }
+            }
+        }
+    }
+
     func cancelRecording() {
         guard phase == .recording else { return }
         durationTimer?.invalidate()
         durationTimer = nil
+        liveStreamTask?.cancel()
+        liveStreamTask = nil
+        if liveSessionActive {
+            engine.cancelLiveSession()
+            liveSessionActive = false
+        }
         recorder.stopAndDiscard()
         soundPlayer.restoreOutputMuteIfNeeded()
         phase = .idle
@@ -371,14 +538,22 @@ final class AppController: ObservableObject {
         guard phase == .recording else { return }
         durationTimer?.invalidate()
         durationTimer = nil
+        liveStreamTask?.cancel()
+        liveStreamTask = nil
+
+        let useLive = liveSessionActive
+        let cursorSnapshot = liveSampleCursor
+        liveSessionActive = false
 
         let samples = recorder.stopAndCollect()
         soundPlayer.restoreOutputMuteIfNeeded()
 
         let durationSec = Double(samples.count) / 16_000.0
         let cfg = settingsStore.settings
+        let resolvedProfile = cfg.activeProfile.resolve(forBundleID: recordingFrontmostBundleID)
 
         if durationSec < 0.22 {
+            if useLive { engine.cancelLiveSession() }
             phase = .idle
             floatingButton.setMode(.idle)
             statusMessage = "Готов"
@@ -404,8 +579,37 @@ final class AppController: ObservableObject {
 
         Task {
             do {
-                let res = try await engine.transcribe(samples: samples, languages: langs, beamWidth: beam)
-                let text = TextInserter.processDictatedText(res.text, settings: cfg)
+                let res: TranscriptionResult
+                if useLive {
+                    let tail: [Float] = cursorSnapshot < samples.count ? Array(samples[cursorSnapshot...]) : []
+                    res = try await engine.finishLiveSession(tailSamples: tail)
+                } else {
+                    res = try await engine.transcribe(samples: samples, languages: langs, beamWidth: beam)
+                }
+
+                if cfg.voiceCommandsEnabled && TextInserter.isStandaloneUndoCommand(res.text) {
+                    phase = .idle
+                    floatingButton.setMode(.idle)
+                    if PermissionsManager.hasAccessibilityAccess {
+                        TextInserter.postCommandZ()
+                        statusMessage = "Отменено последнее действие (⌘Z)"
+                    } else {
+                        statusMessage = "Для команды отмены нужен Универсальный доступ"
+                    }
+                    hud.hideImmediately()
+                    return
+                }
+
+                var text = TextInserter.processDictatedText(res.text, settings: cfg, profile: resolvedProfile)
+                if cfg.localAI.enabled && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let refined = await TextInserter.refineWithLocalAI(
+                        text.trimmingCharacters(in: .whitespacesAndNewlines),
+                        config: cfg.localAI
+                    )
+                    if !refined.isEmpty {
+                        text = (cfg.appendTrailingSpace && !refined.hasSuffix("\n")) ? (refined + " ") : refined
+                    }
+                }
 
                 phase = .idle
                 floatingButton.setMode(.idle)
@@ -432,7 +636,7 @@ final class AppController: ObservableObject {
                     hasAccessibility: hasAx
                 )
 
-                statusMessage = "Готово за \(res.elapsedMs) мс (\(res.detectedLanguage))"
+                statusMessage = "Готово за \(res.elapsedMs) мс (\(res.detectedLanguage), \(resolvedProfile.shortTitle))"
                 hud.hideImmediately()
             } catch {
                 phase = .idle

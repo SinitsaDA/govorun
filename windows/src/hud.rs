@@ -15,6 +15,7 @@ struct HudState {
     position: HudPosition,
     style: HudAnimationStyle,
     mode: HudMode,
+    live_text: String,
     started_at: Instant,
 }
 
@@ -29,6 +30,7 @@ impl HudController {
             position,
             style,
             mode: HudMode::Hidden,
+            live_text: String::new(),
             started_at: Instant::now(),
         }));
         #[cfg(windows)]
@@ -85,9 +87,18 @@ impl HudController {
         }
     }
 
+    pub fn set_live_text(&self, text: &str) {
+        if let Ok(mut st) = self.state.lock() {
+            if st.live_text != text {
+                st.live_text = text.to_string();
+            }
+        }
+    }
+
     pub fn hide(&self) {
         if let Ok(mut st) = self.state.lock() {
             st.mode = HudMode::Hidden;
+            st.live_text.clear();
         }
     }
 }
@@ -271,12 +282,74 @@ mod win_hud {
     use std::ptr;
     use std::thread;
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-        CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-        ReleaseDC, SelectObject,
+        AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
+        BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
+        DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX,
+        DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FF_SWISS, FW_MEDIUM, GetDC,
+        OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
     };
+
+    const WIN_W: usize = 460;
+    const WIN_H: usize = 84;
+    const CAP_TOP: usize = 50;
+    const CAP_H: usize = 30;
+
+    fn render_caption_bg(canvas: &mut [u8]) {
+        let left = 10.0f32;
+        let right = (WIN_W - 10) as f32;
+        let top = CAP_TOP as f32;
+        let bottom = (CAP_TOP + CAP_H) as f32;
+        let r = 13.0f32;
+        for y in CAP_TOP..(CAP_TOP + CAP_H) {
+            let fy = y as f32 + 0.5;
+            for x in 8..(WIN_W - 8) {
+                let fx = x as f32 + 0.5;
+                let dx = if fx < left + r {
+                    (left + r) - fx
+                } else if fx > right - r {
+                    fx - (right - r)
+                } else {
+                    0.0
+                };
+                let dy = if fy < top + r {
+                    (top + r) - fy
+                } else if fy > bottom - r {
+                    fy - (bottom - r)
+                } else {
+                    0.0
+                };
+                let sd = (dx * dx + dy * dy).sqrt() - r;
+                if sd >= 1.0 {
+                    continue;
+                }
+                let mask = (0.5 - sd).clamp(0.0, 1.0);
+                let rim = (1.0 - (sd + 1.0).abs() / 1.2).clamp(0.0, 1.0);
+                let a = 0.90 * mask;
+                let cr = 18.0 + rim * 70.0;
+                let cg = 23.0 + rim * 95.0;
+                let cb = 35.0 + rim * 125.0;
+                let idx = (y * WIN_W + x) * 4;
+                canvas[idx] = (cb * a).round() as u8;
+                canvas[idx + 1] = (cg * a).round() as u8;
+                canvas[idx + 2] = (cr * a).round() as u8;
+                canvas[idx + 3] = (a * 255.0).round() as u8;
+            }
+        }
+    }
+
+    fn tail_caption_text(s: &str, max_chars: usize) -> String {
+        let single = s.replace(['\r', '\n'], " ");
+        let trimmed = single.trim();
+        let count = trimmed.chars().count();
+        if count <= max_chars {
+            trimmed.to_string()
+        } else {
+            let skip = count - max_chars;
+            format!("…{}", trimmed.chars().skip(skip).collect::<String>().trim_start())
+        }
+    }
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, HWND_TOPMOST, MSG,
@@ -333,8 +406,8 @@ mod win_hud {
                     WS_POPUP,
                     0,
                     0,
-                    HUD_W as i32,
-                    HUD_H as i32,
+                    WIN_W as i32,
+                    WIN_H as i32,
                     ptr::null_mut(),
                     ptr::null_mut(),
                     hinstance,
@@ -350,8 +423,8 @@ mod win_hud {
                 let bmi = BITMAPINFO {
                     bmiHeader: BITMAPINFOHEADER {
                         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: HUD_W as i32,
-                        biHeight: -(HUD_H as i32), // top-down DIB
+                        biWidth: WIN_W as i32,
+                        biHeight: -(WIN_H as i32), // top-down DIB
                         biPlanes: 1,
                         biBitCount: 32,
                         biCompression: BI_RGB,
@@ -380,12 +453,38 @@ mod win_hud {
                 }
                 let _old_obj = SelectObject(mem_dc, hbitmap);
 
+                let font_face = wide_null("Segoe UI");
+                let hfont = CreateFontW(
+                    -14,
+                    0,
+                    0,
+                    0,
+                    FW_MEDIUM as i32,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    OUT_DEFAULT_PRECIS as u32,
+                    CLIP_DEFAULT_PRECIS as u32,
+                    ANTIALIASED_QUALITY as u32,
+                    (DEFAULT_PITCH | FF_SWISS) as u32,
+                    font_face.as_ptr(),
+                );
+                let _old_font = if !hfont.is_null() {
+                    SelectObject(mem_dc, hfont)
+                } else {
+                    ptr::null_mut()
+                };
+                SetBkMode(mem_dc, TRANSPARENT as i32);
+                SetTextColor(mem_dc, 0x00F8FAFC);
+
                 let mut visible = false;
-                let mut frame_buf = vec![0u8; HUD_W * HUD_H * 4];
+                let mut pill_buf = vec![0u8; HUD_W * HUD_H * 4];
+                let mut canvas_buf = vec![0u8; WIN_W * WIN_H * 4];
                 let mut msg: MSG = std::mem::zeroed();
 
                 loop {
-                    while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+                    while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
@@ -394,6 +493,7 @@ mod win_hud {
                         if let HudMode::Error { until } = st.mode {
                             if Instant::now() >= until {
                                 st.mode = HudMode::Hidden;
+                                st.live_text.clear();
                             }
                         }
                         st.clone()
@@ -414,26 +514,73 @@ mod win_hud {
                     }
 
                     let t = snap.started_at.elapsed().as_secs_f32();
-                    render_hud_frame(&mut frame_buf, snap.style, &snap.mode, t);
+                    render_hud_frame(&mut pill_buf, snap.style, &snap.mode, t);
+
+                    canvas_buf.fill(0);
+                    let x_off = (WIN_W - HUD_W) / 2;
+                    for y in 0..HUD_H {
+                        let src_start = y * HUD_W * 4;
+                        let dst_start = (y * WIN_W + x_off) * 4;
+                        canvas_buf[dst_start..dst_start + HUD_W * 4]
+                            .copy_from_slice(&pill_buf[src_start..src_start + HUD_W * 4]);
+                    }
+
+                    let has_caption = !snap.live_text.trim().is_empty();
+                    if has_caption {
+                        render_caption_bg(&mut canvas_buf);
+                    }
+
                     ptr::copy_nonoverlapping(
-                        frame_buf.as_ptr(),
+                        canvas_buf.as_ptr(),
                         bits_ptr as *mut u8,
-                        frame_buf.len(),
+                        canvas_buf.len(),
                     );
+
+                    if has_caption {
+                        let caption = tail_caption_text(&snap.live_text, 54);
+                        let wide = wide_null(&caption);
+                        let mut rc = RECT {
+                            left: 22,
+                            top: CAP_TOP as i32,
+                            right: (WIN_W - 22) as i32,
+                            bottom: (CAP_TOP + CAP_H) as i32,
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            wide.as_ptr(),
+                            (wide.len().saturating_sub(1)) as i32,
+                            &mut rc,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                        );
+                        // GDI DrawTextW zeroes alpha bytes on drawn text pixels; restore opaque alpha
+                        // inside the caption pill where canvas_buf already had background alpha.
+                        let dst_slice = std::slice::from_raw_parts_mut(
+                            bits_ptr as *mut u8,
+                            WIN_W * WIN_H * 4,
+                        );
+                        for y in CAP_TOP..(CAP_TOP + CAP_H) {
+                            for x in 14..(WIN_W - 14) {
+                                let idx = (y * WIN_W + x) * 4;
+                                if canvas_buf[idx + 3] > 180 && dst_slice[idx + 3] == 0 {
+                                    dst_slice[idx + 3] = 245;
+                                }
+                            }
+                        }
+                    }
 
                     let screen_w = GetSystemMetrics(SM_CXSCREEN);
                     let screen_h = GetSystemMetrics(SM_CYSCREEN);
-                    let pos_x = (screen_w - HUD_W as i32) / 2;
+                    let pos_x = (screen_w - WIN_W as i32) / 2;
                     let pos_y = match snap.position {
                         HudPosition::Top => 18,
-                        HudPosition::Bottom => (screen_h - HUD_H as i32 - 64).max(18),
+                        HudPosition::Bottom => (screen_h - WIN_H as i32 - 58).max(18),
                         HudPosition::Off => 18,
                     };
 
                     let pt_dst = POINT { x: pos_x, y: pos_y };
                     let sz = SIZE {
-                        cx: HUD_W as i32,
-                        cy: HUD_H as i32,
+                        cx: WIN_W as i32,
+                        cy: WIN_H as i32,
                     };
                     let pt_src = POINT { x: 0, y: 0 };
                     let blend = BLENDFUNCTION {
@@ -474,6 +621,10 @@ mod win_hud {
 
                 #[allow(unreachable_code)]
                 {
+                    if !hfont.is_null() {
+                        SelectObject(mem_dc, _old_font);
+                        DeleteObject(hfont);
+                    }
                     SelectObject(mem_dc, _old_obj);
                     DeleteObject(hbitmap);
                     DeleteDC(mem_dc);

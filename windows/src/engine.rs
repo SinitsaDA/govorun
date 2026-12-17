@@ -18,13 +18,101 @@ pub struct LoadedEngineMeta {
 }
 
 struct EngineInner {
-    models: Option<tinyasr::Models>,
+    models: Option<Arc<tinyasr::Models>>,
     meta: Option<LoadedEngineMeta>,
 }
 
 #[derive(Clone)]
 pub struct TinyAsrEngine {
     inner: Arc<Mutex<EngineInner>>,
+}
+
+/// Active real-time streaming session holding an owned `Arc<Models>` so it can
+/// outlive the `TinyAsrEngine` mutex lock cleanly while audio streams in.
+pub struct LiveStreamingSession {
+    _models: Arc<tinyasr::Models>,
+    session: Option<tinyasr::Session<'static>>,
+    committed: Vec<tinyasr::Word>,
+    partial: Vec<tinyasr::Word>,
+    started_at: Instant,
+    fallback_lang: String,
+}
+
+// Safety: `LiveStreamingSession` is owned exclusively by a single streaming thread
+// and keeps `_models` alive strictly longer than `session` (dropped in `Drop`).
+unsafe impl Send for LiveStreamingSession {}
+
+impl Drop for LiveStreamingSession {
+    fn drop(&mut self) {
+        // Ensure `session` is dropped BEFORE `_models`!
+        self.session.take();
+    }
+}
+
+impl LiveStreamingSession {
+    fn apply_events(&mut self, events: Vec<tinyasr::Event>) {
+        for ev in events {
+            match ev {
+                tinyasr::Event::Commit(words) => {
+                    self.committed.extend(words);
+                    self.partial.clear();
+                }
+                tinyasr::Event::Replace(words) => {
+                    self.committed = words;
+                    self.partial.clear();
+                }
+                tinyasr::Event::Partial { open, tail } => {
+                    self.partial.clear();
+                    self.partial.extend(open);
+                    self.partial.extend(tail);
+                }
+                tinyasr::Event::Language(_) | tinyasr::Event::Eou { .. } => {}
+            }
+        }
+    }
+
+    pub fn push(&mut self, pcm: &[f32]) -> String {
+        if !pcm.is_empty() {
+            if let Some(session) = self.session.as_mut() {
+                let events = session.push(pcm);
+                self.apply_events(events);
+            }
+        }
+        let mut combined = self.committed.clone();
+        combined.extend(self.partial.iter().cloned());
+        join_words(&combined)
+    }
+
+    pub fn finish(mut self) -> TranscriptionResult {
+        let mut lang = self.fallback_lang.clone();
+        if let Some(mut session) = self.session.take() {
+            let events = session.finish();
+            let detected = session.lang().to_string();
+            if !detected.is_empty() {
+                lang = detected;
+            }
+            self.apply_events(events);
+        }
+        let mut all = std::mem::take(&mut self.committed);
+        all.extend(std::mem::take(&mut self.partial));
+        let text = join_words(&all);
+        TranscriptionResult {
+            text,
+            detected_language: lang,
+            elapsed_ms: self.started_at.elapsed().as_millis() as u64,
+        }
+    }
+}
+
+fn join_words(words: &[tinyasr::Word]) -> String {
+    let mut output = String::new();
+    for w in words {
+        if !output.is_empty() && !w.join {
+            output.push(' ');
+        }
+        output.push_str(&w.text);
+    }
+    output.trim().to_string()
 }
 
 impl TinyAsrEngine {
@@ -82,10 +170,57 @@ impl TinyAsrEngine {
             threads,
         };
 
-        let mut guard = self.inner.lock().map_err(|_| "Блокировка движка повреждена".to_string())?;
-        guard.models = Some(models);
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Блокировка движка повреждена".to_string())?;
+        guard.models = Some(Arc::new(models));
         guard.meta = Some(meta.clone());
         Ok(meta)
+    }
+
+    pub fn start_live_session(
+        &self,
+        languages: &str,
+        beam_width: usize,
+    ) -> Result<LiveStreamingSession, String> {
+        let models = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| "Блокировка движка повреждена".to_string())?;
+            guard
+                .models
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| "Движок tinyasr ещё не загружен".to_string())?
+        };
+
+        let lang_list: Vec<&str> = languages
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let opt = tinyasr::Options {
+            start_lang: lang_list.first().copied().unwrap_or("").to_string(),
+            beam: beam_width.clamp(1, 8),
+            low_cpu: false,
+            ..tinyasr::Options::default()
+        };
+
+        // Safety: `_models` Arc is stored inside `LiveStreamingSession` and `session`
+        // is explicitly dropped before `_models` in `Drop`.
+        let models_ref: &'static tinyasr::Models =
+            unsafe { &*(Arc::as_ptr(&models) as *const tinyasr::Models) };
+        let session = tinyasr::Session::new(models_ref, &lang_list, opt);
+        Ok(LiveStreamingSession {
+            _models: models,
+            session: Some(session),
+            committed: Vec::new(),
+            partial: Vec::new(),
+            started_at: Instant::now(),
+            fallback_lang: languages.to_string(),
+        })
     }
 
     pub fn transcribe(
@@ -93,6 +228,16 @@ impl TinyAsrEngine {
         samples: &[f32],
         languages: &str,
         beam_width: usize,
+    ) -> Result<TranscriptionResult, String> {
+        self.transcribe_with_progress(samples, languages, beam_width, |_| {})
+    }
+
+    pub fn transcribe_with_progress(
+        &self,
+        samples: &[f32],
+        languages: &str,
+        beam_width: usize,
+        on_progress: impl Fn(f32),
     ) -> Result<TranscriptionResult, String> {
         let started = Instant::now();
         if samples.is_empty() {
@@ -103,14 +248,17 @@ impl TinyAsrEngine {
             });
         }
 
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| "Блокировка движка повреждена".to_string())?;
-        let models = guard
-            .models
-            .as_ref()
-            .ok_or_else(|| "Движок tinyasr ещё не загружен".to_string())?;
+        let models = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| "Блокировка движка повреждена".to_string())?;
+            guard
+                .models
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| "Движок tinyasr ещё не загружен".to_string())?
+        };
 
         let lang_list: Vec<&str> = languages
             .split(',')
@@ -119,16 +267,12 @@ impl TinyAsrEngine {
             .collect();
 
         let beam = beam_width.clamp(1, 8);
-        let mut tr = tinyasr::Transcription::new(models, samples, &lang_list, beam);
+        let mut tr = tinyasr::Transcription::new(&models, samples, &lang_list, beam);
 
-        let mut output = String::new();
-        for piece in &mut tr {
-            for w in piece {
-                if !output.is_empty() && !w.join {
-                    output.push(' ');
-                }
-                output.push_str(&w.text);
-            }
+        let mut all_words: Vec<tinyasr::Word> = Vec::new();
+        while let Some(piece) = tr.next() {
+            all_words.extend(piece);
+            on_progress(tr.progress().clamp(0.0, 1.0));
         }
 
         let lang = tr.lang();
@@ -140,7 +284,7 @@ impl TinyAsrEngine {
 
         let elapsed_ms = started.elapsed().as_millis() as u64;
         Ok(TranscriptionResult {
-            text: output.trim().to_string(),
+            text: join_words(&all_words),
             detected_language: detected,
             elapsed_ms,
         })
@@ -151,6 +295,5 @@ fn recommended_threads() -> usize {
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2);
-    // Avoid oversubscribing on high-core CPUs while keeping 32/64-bit laptops fast
     cpus.clamp(1, 8)
 }

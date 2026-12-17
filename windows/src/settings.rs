@@ -588,6 +588,138 @@ fn default_replacements() -> Vec<ReplacementRule> {
     ]
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DictationProfile {
+    Auto,
+    Messenger,
+    Business,
+    Code,
+    Verbatim,
+}
+
+impl Default for DictationProfile {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl DictationProfile {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Auto,
+            Self::Messenger,
+            Self::Business,
+            Self::Code,
+            Self::Verbatim,
+        ]
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Auto => "Авто (по приложению)",
+            Self::Messenger => "Мессенджер",
+            Self::Business => "Деловой / Почта",
+            Self::Code => "Код / Термины",
+            Self::Verbatim => "Дословно (без правок)",
+        }
+    }
+
+    pub fn short_title(self) -> &'static str {
+        match self {
+            Self::Auto => "Авто",
+            Self::Messenger => "Чат",
+            Self::Business => "Деловой",
+            Self::Code => "Код",
+            Self::Verbatim => "Дословно",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Auto => "Сам подбирает стиль под активное окно (Telegram/WhatsApp → Чат, почта → Деловой, редактор → Код).",
+            Self::Messenger => "Живой стиль без лишней точки в конце фразы — идеально для Telegram и WhatsApp.",
+            Self::Business => "Абзацы, строгая пунктуация, аккуратное оформление чисел и дат.",
+            Self::Code => "Сохраняет термины и словарь без агрессивного переформатирования чисел.",
+            Self::Verbatim => "Вставляет распознанную речь как есть, без команд, замен и чистки.",
+        }
+    }
+
+    /// Resolves `Auto` into a concrete profile based on the active executable/app name.
+    pub fn resolve_for_app(self, app_name: Option<&str>) -> Self {
+        if self != Self::Auto {
+            return self;
+        }
+        let Some(name) = app_name else {
+            return Self::Business;
+        };
+        let low = name.to_ascii_lowercase();
+        if low.contains("telegram")
+            || low.contains("whatsapp")
+            || low.contains("discord")
+            || low.contains("slack")
+            || low.contains("viber")
+            || low.contains("signal")
+            || low.contains("skype")
+            || low.contains("teams")
+            || low.contains("messages")
+        {
+            Self::Messenger
+        } else if low.contains("code")
+            || low.contains("cursor")
+            || low.contains("idea")
+            || low.contains("pycharm")
+            || low.contains("webstorm")
+            || low.contains("clion")
+            || low.contains("rustrover")
+            || low.contains("devenv")
+            || low.contains("xcode")
+            || low.contains("powershell")
+            || low.contains("windowsterminal")
+            || low.contains("wt.exe")
+            || low.contains("cmd.exe")
+            || low.contains("iterm")
+            || low.contains("terminal")
+            || low.contains("antigravity")
+        {
+            Self::Code
+        } else {
+            Self::Business
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalAiConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_local_ai_endpoint")]
+    pub endpoint_url: String,
+    #[serde(default = "default_local_ai_model")]
+    pub model_name: String,
+    #[serde(default)]
+    pub custom_prompt: String,
+}
+
+fn default_local_ai_endpoint() -> String {
+    "http://127.0.0.1:11434/v1/chat/completions".into()
+}
+
+fn default_local_ai_model() -> String {
+    "qwen2.5:3b".into()
+}
+
+impl Default for LocalAiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint_url: default_local_ai_endpoint(),
+            model_name: default_local_ai_model(),
+            custom_prompt: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSettings {
     #[serde(default)]
@@ -606,6 +738,8 @@ pub struct StoredSettings {
     pub preferred_mic_name: String,
     #[serde(default = "default_true")]
     pub play_sounds: bool,
+    #[serde(default)]
+    pub mute_other_audio: bool,
     #[serde(default = "default_true")]
     pub restore_clipboard: bool,
     #[serde(default)]
@@ -614,6 +748,8 @@ pub struct StoredSettings {
     pub hud_position: HudPosition,
     #[serde(default)]
     pub hud_animation: HudAnimationStyle,
+    #[serde(default = "default_true")]
+    pub streaming_live_preview: bool,
     #[serde(default)]
     pub floating_button_enabled: bool,
     #[serde(default)]
@@ -628,6 +764,14 @@ pub struct StoredSettings {
     pub voice_commands_enabled: bool,
     #[serde(default)]
     pub remove_filler_words: bool,
+    #[serde(default = "default_true")]
+    pub format_numbers_and_dates: bool,
+    #[serde(default = "default_true")]
+    pub smart_self_correction: bool,
+    #[serde(default)]
+    pub active_profile: DictationProfile,
+    #[serde(default)]
+    pub local_ai: LocalAiConfig,
     #[serde(default = "default_history_retention_days")]
     pub history_retention_days: u32,
     #[serde(default = "default_beam_width")]
@@ -649,10 +793,12 @@ impl Default for StoredSettings {
             offline_mode: false,
             preferred_mic_name: String::new(),
             play_sounds: true,
+            mute_other_audio: false,
             restore_clipboard: true,
             copy_only: false,
             hud_position: HudPosition::default(),
             hud_animation: HudAnimationStyle::default(),
+            streaming_live_preview: true,
             floating_button_enabled: false,
             floating_button_x: None,
             floating_button_y: None,
@@ -660,6 +806,10 @@ impl Default for StoredSettings {
             strip_trailing_period: false,
             voice_commands_enabled: true,
             remove_filler_words: false,
+            format_numbers_and_dates: true,
+            smart_self_correction: true,
+            active_profile: DictationProfile::Auto,
+            local_ai: LocalAiConfig::default(),
             history_retention_days: HISTORY_RETENTION_FOREVER,
             beam_width: default_beam_width(),
             replacements: default_replacements(),
@@ -785,6 +935,13 @@ impl SettingsStore {
         let before = self.history.len();
         self.history.retain(|r| r.id != id);
         if self.history.len() != before {
+            self.save_history();
+        }
+    }
+
+    pub fn update_record_text(&mut self, id: Uuid, new_text: String) {
+        if let Some(rec) = self.history.iter_mut().find(|r| r.id == id) {
+            rec.text = new_text;
             self.save_history();
         }
     }

@@ -84,6 +84,25 @@ impl CaptureBuffer {
     }
 }
 
+#[derive(Clone)]
+pub struct SampleReader {
+    buffer: Arc<Mutex<CaptureBuffer>>,
+    cursor: usize,
+}
+
+impl SampleReader {
+    pub fn take_new_samples(&mut self) -> Vec<f32> {
+        if let Ok(guard) = self.buffer.lock() {
+            if self.cursor < guard.samples.len() {
+                let slice = guard.samples[self.cursor..].to_vec();
+                self.cursor = guard.samples.len();
+                return slice;
+            }
+        }
+        Vec::new()
+    }
+}
+
 pub struct AudioRecorder {
     stream: Option<Stream>,
     buffer: Arc<Mutex<CaptureBuffer>>,
@@ -310,6 +329,14 @@ impl AudioRecorder {
 
         self.stream = Some(stream);
         Ok(())
+    }
+
+    /// Returns an independent reader handle for live streaming chunks while recording.
+    pub fn sample_reader(&self) -> SampleReader {
+        SampleReader {
+            buffer: self.buffer.clone(),
+            cursor: 0,
+        }
     }
 
     pub fn stop_and_collect(&mut self) -> (Vec<f32>, f32) {

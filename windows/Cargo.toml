@@ -1,6 +1,6 @@
 [package]
 name = "govorun"
-version = "1.3.1"
+version = "2.0.0"
 edition = "2024"
 description = "Говорун — локальная голосовая диктовка на базе tinyasr"
 license = "GPL-3.0-or-later"
@@ -27,10 +27,17 @@ hex = "0.4"
 url = "2"
 dirs = "5"
 image = { version = "0.25", default-features = false, features = ["png"] }
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "pcm", "wav", "ogg", "vorbis", "flac", "aac", "isomp4"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.20"
 raw-window-handle = "0.6"
+windows = { version = "0.54", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

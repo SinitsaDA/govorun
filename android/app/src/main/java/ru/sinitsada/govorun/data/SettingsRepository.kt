@@ -60,6 +60,12 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    fun updateRecordText(id: String, newText: String) {
+        val next = _history.value.map { if (it.id == id) it.copy(text = newText) else it }
+        _history.value = next
+        writeAtomic(historyFile, json.encodeToString(next))
+    }
+
     fun restoreHistory(records: List<DictationRecord>) {
         val next = pruneList(records, _settings.value.historyRetentionDays).take(maxHistoryCount)
         _history.value = next

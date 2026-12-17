@@ -520,10 +520,33 @@ class GovorunImeService :
 
                 val res = app.engine.finishLiveSession()
                 val settings = app.settingsRepository.settings.value
-                val processed = TextProcessor.process(
+                if (settings.voiceCommandsEnabled && TextProcessor.isStandaloneUndoCommand(res.text)) {
+                    currentInputConnection?.sendKeyEvent(
+                        KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON)
+                    )
+                    currentInputConnection?.sendKeyEvent(
+                        KeyEvent(0, 0, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON)
+                    )
+                    voiceBanner.value = "Отменено последнее действие"
+                    delay(900)
+                    voiceBanner.value = null
+                    voiceState.value = VoicePanelState.IDLE
+                    return@launch
+                }
+
+                val targetPkg = currentInputEditorInfo?.packageName
+                val resolvedProfile = settings.activeProfile.resolveForPackage(targetPkg)
+                var processed = TextProcessor.process(
                     rawText = res.text,
-                    settings = settings
+                    settings = settings,
+                    profile = resolvedProfile
                 )
+                if (settings.localAi.enabled && processed.isNotBlank()) {
+                    val refined = TextProcessor.refineWithLocalAi(processed.trim(), settings.localAi)
+                    if (refined.isNotBlank()) {
+                        processed = if (settings.appendTrailingSpace && !refined.endsWith("\n")) "$refined " else refined
+                    }
+                }
 
                 if (processed.isBlank()) {
                     voiceBanner.value = "Речь не обнаружена"

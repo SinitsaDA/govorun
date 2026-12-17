@@ -96,6 +96,43 @@ enum class KeyboardThemeMode(val title: String) {
 }
 
 @Serializable
+enum class DictationProfile(val title: String, val shortTitle: String) {
+    AUTO("Авто (по приложению)", "Авто"),
+    MESSENGER("Мессенджер (без точки)", "Мессенджер"),
+    BUSINESS("Письма и документы", "Письма"),
+    CODE("Код и заметки", "Код"),
+    VERBATIM("Дословно", "Дословно");
+
+    fun resolveForPackage(pkg: String?): DictationProfile {
+        if (this != AUTO) return this
+        val p = pkg?.lowercase().orEmpty()
+        if (p.isBlank()) return BUSINESS
+        if (p.contains("telegram") || p.contains("messenger") || p.contains("whatsapp")
+            || p.contains("viber") || p.contains("discord") || p.contains("slack")
+            || p.contains("signal") || p.contains("vkontakte") || p.contains("sms")
+            || p.contains("messaging") || p.contains("teams") || p.contains("skype")
+        ) {
+            return MESSENGER
+        }
+        if (p.contains("termux") || p.contains("code") || p.contains("github")
+            || p.contains("obsidian") || p.contains("notion") || p.contains("editor")
+        ) {
+            return CODE
+        }
+        return BUSINESS
+    }
+}
+
+@Serializable
+data class LocalAiConfig(
+    val enabled: Boolean = false,
+    val endpointUrl: String = "http://127.0.0.1:11434/v1/chat/completions",
+    val model: String = "qwen2.5:3b",
+    val timeoutSec: Int = 12,
+    val systemPrompt: String = "Ты корректор диктовки. Исправь оговорки, пунктуацию и структуру текста, сохранив исходный смысл и язык. Верни только готовый текст без пояснений."
+)
+
+@Serializable
 data class AppSettings(
     val activeModelId: String = "en-ru-uk",
     val languageCode: String = "ru",
@@ -107,6 +144,10 @@ data class AppSettings(
     val stripTrailingPeriod: Boolean = false,
     val voiceCommandsEnabled: Boolean = true,
     val removeFillerWords: Boolean = false,
+    val formatNumbersAndDates: Boolean = true,
+    val smartSelfCorrection: Boolean = true,
+    val activeProfile: DictationProfile = DictationProfile.AUTO,
+    val localAi: LocalAiConfig = LocalAiConfig(),
     val offlineMode: Boolean = false,
     val muteMediaWhileRecording: Boolean = true,
     val historyRetentionDays: Int = HISTORY_RETENTION_FOREVER,

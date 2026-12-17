@@ -14,10 +14,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -36,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ru.sinitsada.govorun.data.TextProcessor
 import ru.sinitsada.govorun.model.DictationRecord
 import ru.sinitsada.govorun.model.HISTORY_RETENTION_FOREVER
 import java.text.SimpleDateFormat
@@ -50,6 +54,8 @@ fun HistoryScreen(
     onRetentionChange: (Int) -> Unit,
     onCopyText: (String) -> Unit,
     onDeleteRecord: (String) -> Unit,
+    onUpdateRecordText: (String, String) -> Unit,
+    onAddReplacementPair: (String, String) -> Unit,
     onAddWordToDictionary: (String) -> Unit,
     onClearHistory: () -> Unit,
     onRestoreHistory: (List<DictationRecord>) -> Unit
@@ -57,6 +63,10 @@ fun HistoryScreen(
     val formatter = remember { SimpleDateFormat("dd.MM, HH:mm", Locale.getDefault()) }
     var searchQuery by remember { mutableStateOf("") }
     var clearedBackup by remember { mutableStateOf<List<DictationRecord>?>(null) }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editingOriginal by remember { mutableStateOf("") }
+    var editingDraft by remember { mutableStateOf("") }
+    var learningSuggestion by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val filtered = remember(records, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -143,6 +153,45 @@ fun HistoryScreen(
             }
         }
 
+        learningSuggestion?.let { (from, to) ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Запомнить замену «$from» → «$to» в словаре на будущее?",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            onAddReplacementPair(from, to)
+                            learningSuggestion = null
+                        }) {
+                            Text("Запомнить")
+                        }
+                        TextButton(onClick = { learningSuggestion = null }) {
+                            Text("Нет")
+                        }
+                    }
+                }
+            }
+        }
+
         if (filtered.isEmpty()) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -184,6 +233,21 @@ fun HistoryScreen(
                                 )
                                 IconButton(
                                     onClick = {
+                                        editingId = item.id
+                                        editingOriginal = item.text
+                                        editingDraft = item.text
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Исправить",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
                                         val word = item.text.split(" ").firstOrNull().orEmpty()
                                             .trim { !it.isLetterOrDigit() }
                                         if (word.isNotEmpty()) {
@@ -222,10 +286,35 @@ fun HistoryScreen(
                                     )
                                 }
                             }
-                            Text(
-                                text = item.text,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                            if (editingId == item.id) {
+                                OutlinedTextField(
+                                    value = editingDraft,
+                                    onValueChange = { editingDraft = it },
+                                    minLines = 2,
+                                    maxLines = 5,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        val edited = editingDraft.trim()
+                                        if (edited.isNotEmpty() && edited != editingOriginal) {
+                                            onUpdateRecordText(item.id, edited)
+                                            learningSuggestion = TextProcessor.suggestReplacementFromEdit(editingOriginal, edited)
+                                        }
+                                        editingId = null
+                                    }) {
+                                        Text("Сохранить")
+                                    }
+                                    TextButton(onClick = { editingId = null }) {
+                                        Text("Отмена")
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = item.text,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
                         }
                     }
                 }

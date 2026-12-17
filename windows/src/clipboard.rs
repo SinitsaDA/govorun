@@ -34,6 +34,7 @@ mod imp {
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -425,6 +426,57 @@ mod imp {
         }
     }
 
+    /// Returns the lowercase executable filename (e.g. `"telegram.exe"`, `"code.exe"`)
+    /// of the currently focused foreground window, for automatic dictation profiles.
+    pub fn active_process_name() -> Option<String> {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+        if pid == 0 {
+            return None;
+        }
+        let hproc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if hproc.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 512];
+        let mut len: u32 = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(hproc, 0, buf.as_mut_ptr(), &mut len) };
+        unsafe { CloseHandle(hproc) };
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        std::path::Path::new(&full)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_ascii_lowercase())
+    }
+
+    /// Sends Ctrl+Z to the active window (used by standalone voice command "отменить последнее").
+    pub fn send_ctrl_z() -> bool {
+        let fg = inspect_foreground_window();
+        if fg.is_self_process || fg.is_elevated_blocked {
+            return false;
+        }
+        let mut inputs: Vec<INPUT> = Vec::with_capacity(4);
+        inputs.push(make_key_input(VK_LCONTROL, false));
+        inputs.push(make_key_input(0x5A, false)); // 'Z'
+        inputs.push(make_key_input(0x5A, true));
+        inputs.push(make_key_input(VK_LCONTROL, true));
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
+        sent as usize == inputs.len()
+    }
+
     /// Reads UTF-16 clipboard text (`CF_UNICODETEXT`) if present.
     pub fn read_clipboard_text() -> Option<String> {
         if !open_clipboard_retry() {
@@ -451,6 +503,12 @@ mod imp {
     pub fn read_clipboard_text() -> Option<String> {
         None
     }
+    pub fn active_process_name() -> Option<String> {
+        None
+    }
+    pub fn send_ctrl_z() -> bool {
+        false
+    }
     pub fn insert_text(_text: &str, copy_only: bool, _restore_clipboard: bool) -> InsertOutcome {
         if copy_only {
             InsertOutcome::CopiedOnly
@@ -460,4 +518,7 @@ mod imp {
     }
 }
 
-pub use imp::{copy_to_clipboard, insert_text, read_clipboard_text, set_owner_hwnd};
+pub use imp::{
+    active_process_name, copy_to_clipboard, insert_text, read_clipboard_text, send_ctrl_z,
+    set_owner_hwnd,
+};

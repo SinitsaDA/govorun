@@ -267,6 +267,16 @@ final class AudioRecorder {
         self.engine = engine
     }
 
+    func takeNewSamples(from cursor: inout Int) -> [Float] {
+        lock.lock()
+        defer { lock.unlock() }
+        let count = pcmBuffer.count
+        guard cursor < count else { return [] }
+        let slice = Array(pcmBuffer[cursor..<count])
+        cursor = count
+        return slice
+    }
+
     func stopAndCollect() -> [Float] {
         if let engine {
             engine.inputNode.removeTap(onBus: 0)

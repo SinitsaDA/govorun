@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class HotkeyRecorderState: ObservableObject {
@@ -22,6 +23,15 @@ final class SettingsUIState: ObservableObject {
     @Published var historyQuery = ""
     @Published var clearedHistoryBackup: [DictationRecord]? = nil
     @Published var copiedUpdateCommand = false
+    // v2.0.0: inline history edit + learning dictionary suggestion
+    @Published var editingRecordID: UUID? = nil
+    @Published var editingRecordOriginalText: String = ""
+    @Published var editingRecordDraft: String = ""
+    @Published var learningSuggestionFrom: String? = nil
+    @Published var learningSuggestionTo: String? = nil
+    // v2.0.0: collapsible Local AI section & file drop hover
+    @Published var showLocalAISection: Bool = false
+    @Published var isFileDropTargeted: Bool = false
     let hotkeyRecorderState = HotkeyRecorderState()
 }
 
@@ -142,6 +152,10 @@ struct SettingsView: View {
                     .tabItem { Label("Вид и звук", systemImage: "waveform") }
                     .tag(1)
 
+                audioFilesTab
+                    .tabItem { Label("Аудиофайлы", systemImage: "doc.badge.gearshape") }
+                    .tag(5)
+
                 modelsTab
                     .tabItem {
                         Label(
@@ -161,7 +175,7 @@ struct SettingsView: View {
             }
             .padding(16)
         }
-        .frame(width: 650, height: 590)
+        .frame(width: 700, height: 620)
         .onAppear {
             controller.refreshPermissions()
             controller.refreshDevices()
@@ -294,6 +308,19 @@ struct SettingsView: View {
                             Spacer()
                         }
 
+                        HStack {
+                            Text("Профиль стиля:")
+                                .frame(width: 140, alignment: .leading)
+                            Picker("", selection: $store.settings.activeProfile) {
+                                ForEach(DictationProfile.allCases) { prof in
+                                    Text(prof.title).tag(prof)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 360)
+                            Spacer()
+                        }
+
                         Toggle(isOn: Binding(
                             get: { controller.launchAtLoginEnabled },
                             set: { controller.setLaunchAtLogin($0) }
@@ -307,6 +334,30 @@ struct SettingsView: View {
                         }
 
                         Toggle("Режим «Полностью офлайн» (отключить сетевые проверки обновлений)", isOn: $store.settings.offlineMode)
+
+                        Divider()
+
+                        HStack {
+                            Button {
+                                controller.runSelfCheck()
+                            } label: {
+                                Label("Проверить, всё ли работает", systemImage: "checkmark.shield")
+                            }
+                            .controlSize(.small)
+                            Spacer()
+                        }
+                        if !controller.selfCheckReport.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(controller.selfCheckReport, id: \.self) { line in
+                                    Text(line)
+                                        .font(.caption)
+                                        .foregroundStyle(line.hasPrefix("✗") ? Color.red : (line.hasPrefix("!") ? Color.orange : Color.green))
+                                }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+                        }
                     }
                     .padding(8)
                 }
@@ -533,14 +584,17 @@ struct SettingsView: View {
                     .padding(8)
                 }
 
-                GroupBox("Обработка текста") {
+                GroupBox("Обработка текста и живая расшифровка") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Toggle("Голосовые команды: «новый абзац», «новая строка», «следующий пункт»", isOn: $store.settings.voiceCommandsEnabled)
+                        Toggle("Живая расшифровка прямо во время речи (слова появляются сразу в индикаторе)", isOn: $store.settings.streamingLivePreview)
+                        Toggle("Голосовые команды: «новый абзац», «новая строка», «следующий пункт», «отменить последнее»", isOn: $store.settings.voiceCommandsEnabled)
                         Toggle("Убирать слова-паразиты («эээ», «ммм», лишние «ну,», «типа,», «короче,»)", isOn: $store.settings.removeFillerWords)
+                        Toggle("Оформлять числа, суммы и даты («двадцать пять тысяч рублей» → 25 000 ₽)", isOn: $store.settings.formatNumbersAndDates)
+                        Toggle("Исправлять оговорки («в пятницу, нет, лучше в субботу» → «в субботу») и списки", isOn: $store.settings.smartSelfCorrection)
                         Toggle("Не ставить точку в конце фразы (удобно для мессенджеров)", isOn: $store.settings.stripTrailingPeriod)
                         Toggle("Добавлять пробел в конце вставленного текста", isOn: $store.settings.appendTrailingSpace)
 
-                        let sampleRaw = "Эээ, привет, новый абзац следующий пункт проверить гитеа."
+                        let sampleRaw = "Эээ, давай в пятницу, нет, лучше пятнадцатого мая, бюджет двадцать пять тысяч рублей."
                         let sampleOut = TextInserter.processDictatedText(sampleRaw, settings: store.settings).trimmingCharacters(in: .whitespacesAndNewlines)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Пример фразы: «\(sampleRaw)»")
@@ -553,6 +607,42 @@ struct SettingsView: View {
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+
+                        Divider()
+
+                        DisclosureGroup("Локальный ИИ-редактор (опционально — Ollama / LM Studio, только 127.0.0.1)", isExpanded: $uiState.showLocalAISection) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle("Включить постобработку через локальную нейросеть", isOn: $store.settings.localAI.enabled)
+                                Text("Работает только по локальному адресу (127.0.0.1 / localhost) — речь никогда не покидает ваш Mac.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+
+                                HStack {
+                                    Text("Адрес API:")
+                                        .frame(width: 90, alignment: .leading)
+                                    TextField("http://127.0.0.1:11434/v1/chat/completions", text: $store.settings.localAI.endpointURL)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+                                HStack {
+                                    Text("Модель:")
+                                        .frame(width: 90, alignment: .leading)
+                                    TextField("qwen2.5:3b", text: $store.settings.localAI.model)
+                                        .textFieldStyle(.roundedBorder)
+                                    Button(controller.isTestingLocalAI ? "Проверка…" : "Проверить связь") {
+                                        controller.testLocalAI()
+                                    }
+                                    .controlSize(.small)
+                                    .disabled(controller.isTestingLocalAI)
+                                }
+                                if let msg = controller.localAITestStatus {
+                                    Text(msg)
+                                        .font(.caption)
+                                        .foregroundStyle(controller.localAITestOK ? Color.green : Color.orange)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .padding(.top, 6)
+                        }
                     }
                     .padding(8)
                 }
@@ -588,6 +678,153 @@ struct SettingsView: View {
                 }
             }
             .padding(.trailing, 4)
+        }
+    }
+
+    // MARK: - Tab 2b: Audio Files (v2.0.0)
+
+    private var audioFilesTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox("Локальная расшифровка аудио- и видеофайлов") {
+                VStack(spacing: 12) {
+                    VStack(spacing: 8) {
+                        Image(systemName: "waveform.and.magnifyingglass")
+                            .font(.system(size: 30))
+                            .foregroundStyle(uiState.isFileDropTargeted ? Color.accentColor : Color.secondary)
+                        Text("Перетащите сюда аудиофайл или выберите с диска")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Поддерживаются MP3, M4A, WAV, AAC, FLAC, CAF, MP4, MOV (записи созвонов, диктофона и голосовые). Всё расшифровывается 100% локально на вашем Mac.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 480)
+
+                        Button {
+                            pickAudioFile()
+                        } label: {
+                            Label("Выбрать аудиофайл…", systemImage: "folder")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(controller.isTranscribingFile || controller.phase != .idle)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(
+                                style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+                            )
+                            .foregroundStyle(uiState.isFileDropTargeted ? Color.accentColor : Color.secondary.opacity(0.4))
+                    )
+                    .onDrop(of: [.fileURL], isTargeted: $uiState.isFileDropTargeted) { providers in
+                        handleDroppedAudioProviders(providers)
+                    }
+
+                    if controller.isTranscribingFile {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ProgressView(value: Double(controller.fileTranscribeProgress))
+                                .progressViewStyle(.linear)
+                            Text("Расшифровываю «\(controller.fileTranscribeFileName)»… \(Int(controller.fileTranscribeProgress * 100))%")
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let err = controller.fileTranscribeError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(8)
+            }
+
+            if !controller.fileTranscribeResult.isEmpty {
+                GroupBox("Результат: \(controller.fileTranscribeFileName)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Button {
+                                TextInserter.copyToClipboard(controller.fileTranscribeResult)
+                            } label: {
+                                Label("Копировать текст", systemImage: "doc.on.doc")
+                            }
+                            .controlSize(.small)
+
+                            Button {
+                                saveTranscriptionToTxt(
+                                    text: controller.fileTranscribeResult,
+                                    suggestedName: controller.fileTranscribeFileName
+                                )
+                            } label: {
+                                Label("Сохранить .txt…", systemImage: "square.and.arrow.down")
+                            }
+                            .controlSize(.small)
+
+                            Spacer()
+                            Text("\(controller.fileTranscribeResult.count) симв.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        ScrollView {
+                            Text(controller.fileTranscribeResult)
+                                .font(.system(size: 13))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                        }
+                        .frame(maxHeight: 200)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .padding(8)
+                }
+            }
+
+            Spacer()
+        }
+    }
+
+    private func pickAudioFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.audio, .mpeg4Movie, .quickTimeMovie]
+        panel.message = "Выберите аудио- или видеофайл для локальной расшифровки"
+        if panel.runModal() == .OK, let url = panel.url {
+            controller.transcribeAudioFile(url: url)
+        }
+    }
+
+    private func handleDroppedAudioProviders(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            var foundURL: URL? = nil
+            if let data = item as? Data, let u = URL(dataRepresentation: data, relativeTo: nil) {
+                foundURL = u
+            } else if let u = item as? URL {
+                foundURL = u
+            }
+            if let url = foundURL {
+                Task { @MainActor in
+                    controller.transcribeAudioFile(url: url)
+                }
+            }
+        }
+        return true
+    }
+
+    private func saveTranscriptionToTxt(text: String, suggestedName: String) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        let base = (suggestedName as NSString).deletingPathExtension
+        panel.nameFieldStringValue = "\(base.isEmpty ? "transcript" : base).txt"
+        if panel.runModal() == .OK, let url = panel.url {
+            try? text.write(to: url, atomically: true, encoding: .utf8)
         }
     }
 
@@ -1085,6 +1322,33 @@ struct SettingsView: View {
                 }
             }
 
+            if let from = uiState.learningSuggestionFrom, let to = uiState.learningSuggestionTo {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(Color.accentColor)
+                    Text("Запомнить замену «\(from)» → «\(to)» в словаре на будущее?")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Button("Запомнить") {
+                        let key = from.lowercased()
+                        if !store.settings.replacements.contains(where: { $0.from.lowercased() == key }) {
+                            store.settings.replacements.append(ReplacementRule(from: from, to: to))
+                        }
+                        uiState.learningSuggestionFrom = nil
+                        uiState.learningSuggestionTo = nil
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    Button("Нет") {
+                        uiState.learningSuggestionFrom = nil
+                        uiState.learningSuggestionTo = nil
+                    }
+                    .controlSize(.small)
+                }
+                .padding(8)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if filteredHistory.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
@@ -1099,9 +1363,42 @@ struct SettingsView: View {
             } else {
                 List(filteredHistory) { item in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(item.text)
-                            .font(.system(size: 13))
-                            .textSelection(.enabled)
+                        if uiState.editingRecordID == item.id {
+                            TextEditor(text: $uiState.editingRecordDraft)
+                                .font(.system(size: 13))
+                                .frame(height: 54)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1)
+                                )
+                            HStack(spacing: 8) {
+                                Button("Сохранить") {
+                                    let edited = uiState.editingRecordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !edited.isEmpty && edited != uiState.editingRecordOriginalText {
+                                        store.updateRecordText(id: item.id, newText: edited)
+                                        if let suggestion = TextInserter.suggestReplacementFromEdit(
+                                            old: uiState.editingRecordOriginalText,
+                                            new: edited
+                                        ) {
+                                            uiState.learningSuggestionFrom = suggestion.from
+                                            uiState.learningSuggestionTo = suggestion.to
+                                        }
+                                    }
+                                    uiState.editingRecordID = nil
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                Button("Отмена") {
+                                    uiState.editingRecordID = nil
+                                }
+                                .controlSize(.small)
+                                Spacer()
+                            }
+                        } else {
+                            Text(item.text)
+                                .font(.system(size: 13))
+                                .textSelection(.enabled)
+                        }
 
                         HStack(spacing: 8) {
                             Text(item.createdAt, format: .dateTime.day().month().hour().minute())
@@ -1110,14 +1407,10 @@ struct SettingsView: View {
                             Text("·")
                             Text(String(format: "%.1f с → %d мс", item.audioDurationSec, item.recognitionTimeMs))
                             Spacer()
-                            Button("В словарь") {
-                                let word = item.text
-                                    .split(separator: " ")
-                                    .first
-                                    .map { String($0).trimmingCharacters(in: CharacterSet.alphanumerics.inverted) } ?? item.text
-                                uiState.newRuleFrom = word
-                                uiState.newRuleTo = word
-                                uiState.selectedTab = 3
+                            Button("Исправить") {
+                                uiState.editingRecordID = item.id
+                                uiState.editingRecordOriginalText = item.text
+                                uiState.editingRecordDraft = item.text
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)

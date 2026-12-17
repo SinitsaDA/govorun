@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -40,9 +41,12 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import ru.sinitsada.govorun.asr.EngineState
+import ru.sinitsada.govorun.audio.AudioFileDecoder
 import ru.sinitsada.govorun.audio.AudioRecorder
 import ru.sinitsada.govorun.data.TextProcessor
+import ru.sinitsada.govorun.model.DictationProfile
 import ru.sinitsada.govorun.model.DictationRecord
+import ru.sinitsada.govorun.model.ReplacementRule
 import ru.sinitsada.govorun.overlay.GovorunAccessibilityService
 import ru.sinitsada.govorun.ui.screens.HistoryScreen
 import ru.sinitsada.govorun.ui.screens.HomeScreen
@@ -62,6 +66,24 @@ class MainActivity : ComponentActivity() {
     private val isProcessingTest = MutableStateFlow(false)
     private val testStatus = MutableStateFlow<String?>(null)
 
+    // v2.0.0: Audio file transcription, self-check, local AI test
+    private val isTranscribingFile = MutableStateFlow(false)
+    private val fileTranscribeName = MutableStateFlow<String?>(null)
+    private val fileTranscribeResult = MutableStateFlow("")
+    private val fileTranscribeError = MutableStateFlow<String?>(null)
+    private val selfCheckReport = MutableStateFlow<List<String>>(emptyList())
+    private val isTestingLocalAi = MutableStateFlow(false)
+    private val localAiTestStatus = MutableStateFlow<String?>(null)
+    private val localAiTestOk = MutableStateFlow(false)
+
+    private val audioFilePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            transcribeSharedOrPickedAudio(uri)
+        }
+    }
+
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -75,6 +97,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         refreshSystemStatus()
+        handleIncomingAudioIntent(intent)
 
         setContent {
             GovorunTheme {
@@ -90,6 +113,14 @@ class MainActivity : ComponentActivity() {
                 val testLevel by testRecorder.level.collectAsState()
                 val procTest by isProcessingTest.collectAsState()
                 val statusMsg by testStatus.collectAsState()
+                val fileBusy by isTranscribingFile.collectAsState()
+                val fileName by fileTranscribeName.collectAsState()
+                val fileResult by fileTranscribeResult.collectAsState()
+                val fileErr by fileTranscribeError.collectAsState()
+                val selfCheck by selfCheckReport.collectAsState()
+                val testingAi by isTestingLocalAi.collectAsState()
+                val aiMsg by localAiTestStatus.collectAsState()
+                val aiOk by localAiTestOk.collectAsState()
 
                 var selectedTab by rememberSaveable { mutableIntStateOf(0) }
                 var testText by rememberSaveable { mutableStateOf("") }
@@ -143,6 +174,20 @@ class MainActivity : ComponentActivity() {
                                 isProcessingTest = procTest,
                                 testLevel = testLevel,
                                 testStatus = statusMsg,
+                                isTranscribingFile = fileBusy,
+                                fileTranscribeName = fileName,
+                                fileTranscribeResult = fileResult,
+                                fileTranscribeError = fileErr,
+                                selfCheckReport = selfCheck,
+                                onPickAudioFile = {
+                                    audioFilePickerLauncher.launch("audio/*")
+                                },
+                                onCopyFileResult = { text ->
+                                    val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Govorun Audio", text))
+                                    Toast.makeText(this@MainActivity, "Расшифровка скопирована", Toast.LENGTH_SHORT).show()
+                                },
+                                onRunSelfCheck = { runSelfCheck() },
                                 onRequestMicPermission = {
                                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 },
@@ -174,6 +219,10 @@ class MainActivity : ComponentActivity() {
                             1 -> SettingsScreen(
                                 settings = settings,
                                 availableLanguages = availableLangs,
+                                isTestingLocalAi = testingAi,
+                                localAiTestStatus = aiMsg,
+                                localAiTestOk = aiOk,
+                                onTestLocalAi = { testLocalAi() },
                                 onUpdateSettings = { transform ->
                                     app.settingsRepository.updateSettings(transform)
                                 },
@@ -251,6 +300,19 @@ class MainActivity : ComponentActivity() {
                                 onDeleteRecord = { id ->
                                     app.settingsRepository.deleteRecord(id)
                                 },
+                                onUpdateRecordText = { id, newText ->
+                                    app.settingsRepository.updateRecordText(id, newText)
+                                },
+                                onAddReplacementPair = { from, to ->
+                                    app.settingsRepository.updateSettings { s ->
+                                        if (s.replacements.any { it.from.equals(from, ignoreCase = true) }) {
+                                            s
+                                        } else {
+                                            s.copy(replacements = s.replacements + ReplacementRule(from = from, to = to))
+                                        }
+                                    }
+                                    Toast.makeText(this@MainActivity, "Запомнено: $from → $to", Toast.LENGTH_SHORT).show()
+                                },
                                 onAddWordToDictionary = { word ->
                                     app.settingsRepository.updateSettings { s ->
                                         if (s.replacements.any { it.from.equals(word, ignoreCase = true) }) {
@@ -280,10 +342,119 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingAudioIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         refreshSystemStatus()
         lifecycleScope.launch { app.ensureEngineReady() }
+    }
+
+    private fun handleIncomingAudioIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val mime = intent.type.orEmpty()
+        if (!mime.startsWith("audio/") && mime != "application/ogg") return
+        val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        if (uri != null) {
+            transcribeSharedOrPickedAudio(uri)
+        }
+    }
+
+    private fun transcribeSharedOrPickedAudio(uri: Uri) {
+        if (isTranscribingFile.value) return
+        isTranscribingFile.value = true
+        fileTranscribeName.value = AudioFileDecoder.resolveDisplayName(this, uri)
+        fileTranscribeResult.value = ""
+        fileTranscribeError.value = null
+
+        lifecycleScope.launch {
+            try {
+                app.ensureEngineReady()
+                if (app.engine.state.value !is EngineState.Ready) {
+                    fileTranscribeError.value = "Модель ещё загружается — попробуйте через пару секунд."
+                    return@launch
+                }
+                val decoded = AudioFileDecoder.decodeTo16kMono(applicationContext, uri)
+                fileTranscribeName.value = decoded.displayName
+                val s = app.settingsRepository.settings.value
+                val res = app.engine.transcribe(decoded.samples, s.languageCode, s.beamWidth)
+                var text = TextProcessor.process(res.text, s, DictationProfile.BUSINESS).trim()
+                if (s.localAi.enabled && text.isNotBlank()) {
+                    text = TextProcessor.refineWithLocalAi(text, s.localAi)
+                }
+                if (text.isBlank()) {
+                    fileTranscribeError.value = "В аудиофайле не обнаружена распознаваемая речь."
+                } else {
+                    fileTranscribeResult.value = text
+                    app.settingsRepository.addRecord(
+                        DictationRecord(
+                            text = text,
+                            language = res.detectedLanguage.ifBlank { s.languageCode },
+                            audioDurationSec = decoded.durationSec,
+                            recognitionTimeMs = res.elapsedMs
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                fileTranscribeError.value = t.message ?: "Не удалось расшифровать аудиофайл."
+            } finally {
+                isTranscribingFile.value = false
+            }
+        }
+    }
+
+    private fun runSelfCheck() {
+        refreshSystemStatus()
+        val lines = mutableListOf<String>()
+        lines += if (hasMicPermission.value) {
+            "✓ Микрофон: доступ разрешён"
+        } else {
+            "✗ Микрофон: нет доступа — нажмите «Разрешить» выше"
+        }
+        val st = app.engine.state.value
+        lines += when (st) {
+            is EngineState.Ready -> "✓ Движок и модель: ${st.modelId} (${st.languages.joinToString(", ")}), ${st.bigCores} ядер"
+            is EngineState.Loading -> "! Движок: ${st.message}"
+            is EngineState.Error -> "✗ Ошибка модели: ${st.message}"
+            EngineState.Idle -> "! Движок ещё не запущен"
+        }
+        lines += if (isImeEnabled.value && isImeSelected.value) {
+            "✓ Клавиатура Говорун включена и выбрана основной"
+        } else if (isFloatingEnabled.value) {
+            "✓ Плавающая кнопка Говорун активна поверх другой клавиатуры"
+        } else {
+            "! Включите Клавиатуру Говорун или плавающую кнопку"
+        }
+        val s = app.settingsRepository.settings.value
+        lines += "✓ Профиль: ${s.activeProfile.shortTitle} · числа/даты: ${if (s.formatNumbersAndDates) "вкл" else "выкл"}"
+        if (s.localAi.enabled) {
+            val okUrl = TextProcessor.isLocalhostUrl(s.localAi.endpointUrl)
+            lines += if (okUrl) "✓ Локальный ИИ-редактор: включён (${s.localAi.model})" else "✗ Локальный ИИ: нелокальный адрес заблокирован"
+        }
+        selfCheckReport.value = lines
+    }
+
+    private fun testLocalAi() {
+        if (isTestingLocalAi.value) return
+        isTestingLocalAi.value = true
+        localAiTestStatus.value = "Проверяю локальный ИИ-сервер…"
+        localAiTestOk.value = false
+        val cfg = app.settingsRepository.settings.value.localAi
+        lifecycleScope.launch {
+            val (ok, msg) = TextProcessor.testLocalAiConnection(cfg)
+            localAiTestOk.value = ok
+            localAiTestStatus.value = msg
+            isTestingLocalAi.value = false
+        }
     }
 
     override fun onStop() {

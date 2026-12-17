@@ -575,10 +575,19 @@ class GovorunAccessibilityService :
                 val rec = recorder.stop()
                 val res = app.engine.finishLiveSession()
                 val settings = app.settingsRepository.settings.value
-                val processed = TextProcessor.process(
+                val targetPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                val resolvedProfile = settings.activeProfile.resolveForPackage(targetPkg)
+                var processed = TextProcessor.process(
                     rawText = res.text,
-                    settings = settings
+                    settings = settings,
+                    profile = resolvedProfile
                 )
+                if (settings.localAi.enabled && processed.isNotBlank()) {
+                    val refined = TextProcessor.refineWithLocalAi(processed.trim(), settings.localAi)
+                    if (refined.isNotBlank()) {
+                        processed = if (settings.appendTrailingSpace && !refined.endsWith("\n")) "$refined " else refined
+                    }
+                }
 
                 if (processed.isBlank()) {
                     errorMessage.value = "Речь не обнаружена"

@@ -20,6 +20,7 @@ final class HUDViewModel: ObservableObject {
     @Published var bars: [Double] = Array(repeating: 0.14, count: 21)
     @Published var notchHeight: CGFloat = 0
     @Published var notchWidth: CGFloat = 0
+    @Published var liveText: String = ""
 
     var hasPhysicalNotch: Bool {
         notchHeight > 0 && notchWidth > 60
@@ -48,6 +49,7 @@ final class HUDViewModel: ObservableObject {
     func resetBars() {
         level = 0.14
         bars = Array(repeating: 0.14, count: 21)
+        liveText = ""
     }
 }
 
@@ -329,14 +331,40 @@ private struct RecordingHUDContentView: View {
             case .hidden:
                 EmptyView()
             default:
-                if viewModel.position == .notch {
-                    notchDownwardDrop
-                } else {
-                    floatingCapsuleBar
+                VStack(spacing: 4) {
+                    if viewModel.position == .notch {
+                        notchDownwardDrop
+                    } else {
+                        floatingCapsuleBar
+                    }
+                    if !viewModel.liveText.isEmpty, case .recording = viewModel.state {
+                        liveCaptionPill
+                    }
                 }
             }
         }
         .fixedSize()
+    }
+
+    private var liveCaptionPill: some View {
+        let display: String = {
+            let trimmed = viewModel.liveText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count <= 68 { return trimmed }
+            return "…" + String(trimmed.suffix(66))
+        }()
+        return Text(display)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white.opacity(0.95))
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(Color.black.opacity(0.88))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.7))
+            )
+            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            .padding(.bottom, 6)
     }
 
     /// Grows cleanly DOWNWARD at the EXACT width of the MacBook notch (zero extra horizontal bulk!)
@@ -609,6 +637,14 @@ final class RecordingHUDPanel {
         ensurePanel()
         viewModel.updateRecording(level: level, durationSec: durationSec, hotkeyHint: hotkeyHint)
         repositionAndOrderFront()
+    }
+
+    func setLiveText(_ text: String) {
+        guard viewModel.position != .off else { return }
+        if viewModel.liveText != text {
+            viewModel.liveText = text
+            repositionAndOrderFront()
+        }
     }
 
     func showTranscribing() {

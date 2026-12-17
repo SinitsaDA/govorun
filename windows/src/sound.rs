@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy)]
 pub enum SoundCue {
@@ -7,6 +8,8 @@ pub enum SoundCue {
     Cancel,
     Error,
 }
+
+static MUTED_BY_GOVORUN: AtomicBool = AtomicBool::new(false);
 
 fn synth_wav(notes: &[(f32, u32)], volume: f32) -> Vec<u8> {
     const SAMPLE_RATE: u32 = 22_050;
@@ -78,4 +81,60 @@ pub fn play(cue: SoundCue) {
     }
     #[cfg(not(windows))]
     let _ = data;
+}
+
+/// Mutes default Windows speaker/headphone output while dictating (only if not already muted).
+pub fn mute_output_if_needed() {
+    #[cfg(windows)]
+    {
+        if MUTED_BY_GOVORUN.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(was_muted) = set_endpoint_mute(true) {
+            if !was_muted {
+                MUTED_BY_GOVORUN.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// Restores speaker/headphone output ONLY if Govorun was the one who muted it.
+pub fn restore_output_mute_if_needed() {
+    #[cfg(windows)]
+    {
+        if MUTED_BY_GOVORUN.swap(false, Ordering::SeqCst) {
+            let _ = set_endpoint_mute(false);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn set_endpoint_mute(mute: bool) -> windows::core::Result<bool> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = hr.is_ok();
+        let res = (|| -> windows::core::Result<bool> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+            let was_muted = volume.GetMute()?.as_bool();
+            if was_muted != mute {
+                volume.SetMute(mute, std::ptr::null())?;
+            }
+            Ok(was_muted)
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        res
+    }
 }

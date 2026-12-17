@@ -1,8 +1,9 @@
 use crate::audio::AudioRecorder;
+use crate::audio_file;
 use crate::autostart;
 use crate::clipboard::{self, InsertOutcome};
 use crate::diag;
-use crate::engine::{LoadedEngineMeta, TinyAsrEngine};
+use crate::engine::{LiveStreamingSession, LoadedEngineMeta, TinyAsrEngine};
 use crate::floating_button::{
     FloatingButtonController, FloatingButtonEvent, FloatingButtonMode,
 };
@@ -11,10 +12,14 @@ use crate::hud::HudController;
 use crate::model_manager::{
     CheckUpdatesOutcome, ModelManager, RemoteAppRelease, RemoteTinyAsrModel,
 };
-use crate::replacements::process_dictated_text;
+use crate::replacements::{
+    is_standalone_undo_command, process_dictated_text, process_dictated_text_for_profile,
+    refine_with_local_ai, suggest_replacement_from_edit, test_local_ai_connection,
+};
 use crate::settings::{
-    DictationRecord, HISTORY_RETENTION_FOREVER, HotkeySpec, HudAnimationStyle, HudPosition,
-    LanguageChoice, ReplacementRule, SettingsStore, StoredSettings, TriggerMode, VoiceSnippet,
+    DictationProfile, DictationRecord, HISTORY_RETENTION_FOREVER, HotkeySpec, HudAnimationStyle,
+    HudPosition, LanguageChoice, ReplacementRule, SettingsStore, StoredSettings, TriggerMode,
+    VoiceSnippet,
 };
 use crate::sound::{self, SoundCue};
 use crate::tray::{TrayAction, TrayController};
@@ -42,6 +47,7 @@ pub enum DictationPhase {
 enum SettingsTab {
     General,
     AudioInput,
+    AudioFiles,
     Hud,
     Models,
     Dictionary,
@@ -77,17 +83,31 @@ pub enum CoreCommand {
     RemoveModel(String),
     ClearHistory,
     DeleteHistoryItem(uuid::Uuid),
+    UpdateHistoryItem {
+        id: uuid::Uuid,
+        new_text: String,
+    },
     RestoreHistory(Vec<DictationRecord>),
     PasteLastDictation,
     ToggleFloatingButton,
     CycleLanguage,
     ToggleMicTest,
     StopMicTest,
+    TestLocalAi,
+    LocalAiTestDone(Result<String, String>),
+    TranscribeFile(std::path::PathBuf),
+    FileTranscribeProgress(f32),
+    FileTranscribeDone {
+        file_name: String,
+        path: std::path::PathBuf,
+        result: Result<(String, f64, u64), String>,
+    },
     ToggleRecordingManual,
     EngineLoaded(Result<LoadedEngineMeta, String>),
     TranscriptionDone {
         result: Result<crate::engine::TranscriptionResult, String>,
         duration_sec: f64,
+        resolved_profile: DictationProfile,
     },
     UpdatesChecked(Result<CheckUpdatesOutcome, String>),
     DownloadProgress(f32),
@@ -121,6 +141,14 @@ pub struct SharedUiState {
     pub mic_test_level: f32,
     pub mic_test_error: Option<String>,
     pub self_dictation_buffer: Vec<String>,
+    pub local_ai_testing: bool,
+    pub local_ai_status: Option<(String, bool)>,
+    pub file_transcribing: bool,
+    pub file_progress: f32,
+    pub file_name: String,
+    pub file_last_path: Option<std::path::PathBuf>,
+    pub file_result_text: String,
+    pub file_status: Option<(String, bool)>,
 }
 
 pub struct GovorunApp {
@@ -143,6 +171,13 @@ pub struct GovorunApp {
     dict_feedback: Option<(String, bool)>,
     history_search: String,
     cleared_history_backup: Option<Vec<DictationRecord>>,
+    editing_history_id: Option<uuid::Uuid>,
+    editing_history_old: String,
+    editing_history_draft: String,
+    learning_suggestion: Option<(String, String)>,
+    self_check_results: Option<Vec<(bool, String)>>,
+    manual_file_path: String,
+    file_save_feedback: Option<String>,
     test_dictation_text: String,
     start_minimized: bool,
     minimized_applied: bool,
@@ -203,6 +238,14 @@ impl GovorunApp {
             mic_test_level: 0.0,
             mic_test_error: None,
             self_dictation_buffer: Vec::new(),
+            local_ai_testing: false,
+            local_ai_status: None,
+            file_transcribing: false,
+            file_progress: 0.0,
+            file_name: String::new(),
+            file_last_path: None,
+            file_result_text: String::new(),
+            file_status: None,
         }));
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<CoreCommand>();
@@ -283,6 +326,13 @@ impl GovorunApp {
             dict_feedback: None,
             history_search: String::new(),
             cleared_history_backup: None,
+            editing_history_id: None,
+            editing_history_old: String::new(),
+            editing_history_draft: String::new(),
+            learning_suggestion: None,
+            self_check_results: None,
+            manual_file_path: String::new(),
+            file_save_feedback: None,
             test_dictation_text: String::new(),
             start_minimized,
             minimized_applied: false,
@@ -388,8 +438,22 @@ impl eframe::App for GovorunApp {
             UiSnapshot::from(&*guard)
         };
 
-        if snap.mic_test_active {
-            ctx.request_repaint_after(Duration::from_millis(40));
+        if snap.mic_test_active || snap.file_transcribing {
+            ctx.request_repaint_after(Duration::from_millis(45));
+        }
+
+        // Support drag-and-drop audio files directly onto the Govorun window!
+        let dropped_path = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .find_map(|f| f.path.clone())
+        });
+        if let Some(path) = dropped_path {
+            self.manual_file_path = path.display().to_string();
+            self.active_tab = SettingsTab::AudioFiles;
+            self.file_save_feedback = None;
+            let _ = self.cmd_tx.send(CoreCommand::TranscribeFile(path));
         }
 
         // Sync manual hotkey builder fields whenever stored hotkey changes externally
@@ -646,6 +710,7 @@ impl eframe::App for GovorunApp {
                 let tabs = [
                     (SettingsTab::General, "Диктовка"),
                     (SettingsTab::AudioInput, "Звук и текст"),
+                    (SettingsTab::AudioFiles, "Аудиофайлы"),
                     (SettingsTab::Hud, "Внешний вид"),
                     (SettingsTab::Models, "Языки"),
                     (SettingsTab::Dictionary, "Словарь"),
@@ -713,6 +778,7 @@ impl eframe::App for GovorunApp {
                 egui::ScrollArea::vertical().show(ui, |ui| match self.active_tab {
                     SettingsTab::General => self.render_general_tab(ui, &snap),
                     SettingsTab::AudioInput => self.render_audio_tab(ui, &snap),
+                    SettingsTab::AudioFiles => self.render_audio_files_tab(ui, &snap),
                     SettingsTab::Hud => self.render_hud_tab(ui, &snap),
                     SettingsTab::Models => self.render_models_tab(ui, &snap),
                     SettingsTab::Dictionary => self.render_dictionary_tab(ui, &snap),
@@ -906,11 +972,102 @@ impl GovorunApp {
                         }
                     }
                 });
+
+            ui.add_space(8.0);
+            egui::ComboBox::from_label("Стиль диктовки")
+                .width(280.0)
+                .selected_text(settings.active_profile.title())
+                .show_ui(ui, |ui| {
+                    for &prof in DictationProfile::all() {
+                        if ui
+                            .selectable_value(&mut settings.active_profile, prof, prof.title())
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+            ui.label(
+                egui::RichText::new(settings.active_profile.description())
+                    .size(11.5)
+                    .color(egui::Color32::from_rgb(145, 155, 175)),
+            );
         });
 
         ui.add_space(12.0);
-        section_title(ui, "Проверка диктовки");
+        section_title(ui, "Проверка диктовки и диагностика");
         card_frame(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Проверить, всё ли работает").clicked() {
+                    let model_ok = matches!(snap.phase, DictationPhase::Idle | DictationPhase::Recording | DictationPhase::Transcribing);
+                    let mic_ok = !snap.input_devices.is_empty();
+                    let hk_ok = snap.settings.hotkey.vk_code != 0;
+                    let mut checks = vec![
+                        (
+                            model_ok,
+                            if model_ok {
+                                format!("Языковая модель загружена ({})", snap.settings.active_model_id)
+                            } else {
+                                "Модель ещё загружается или не найдена — проверьте вкладку «Языки»".into()
+                            },
+                        ),
+                        (
+                            mic_ok,
+                            if mic_ok {
+                                format!("Микрофон найден (доступно устройств: {})", snap.input_devices.len())
+                            } else {
+                                "Микрофон не обнаружен — проверьте подключение и доступ в Windows".into()
+                            },
+                        ),
+                        (
+                            hk_ok,
+                            format!("Горячая клавиша настроена: {}", snap.settings.hotkey.display_name()),
+                        ),
+                        (
+                            true,
+                            format!(
+                                "Плавающая кнопка: {} • Живая расшифровка: {}",
+                                if snap.settings.floating_button_enabled { "Вкл" } else { "Выкл" },
+                                if snap.settings.streaming_live_preview { "Вкл" } else { "Выкл" },
+                            ),
+                        ),
+                    ];
+                    if snap.settings.local_ai.enabled {
+                        let ok = crate::replacements::is_localhost_url(&snap.settings.local_ai.endpoint_url);
+                        checks.push((
+                            ok,
+                            if ok {
+                                format!("Локальный ИИ-редактор включён ({})", snap.settings.local_ai.model_name)
+                            } else {
+                                "Адрес локального ИИ должен указывать на 127.0.0.1 / localhost".into()
+                            },
+                        ));
+                    }
+                    self.self_check_results = Some(checks);
+                }
+                if self.self_check_results.is_some() && ui.button("Скрыть проверку").clicked() {
+                    self.self_check_results = None;
+                }
+            });
+
+            if let Some(checks) = &self.self_check_results {
+                ui.add_space(6.0);
+                for (ok, line) in checks {
+                    let (icon, col) = if *ok {
+                        ("✓", egui::Color32::from_rgb(56, 211, 159))
+                    } else {
+                        ("!", egui::Color32::from_rgb(251, 191, 36))
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(icon).strong().color(col));
+                        ui.label(egui::RichText::new(line).size(12.0).color(col));
+                    });
+                }
+                ui.add_space(6.0);
+                ui.separator();
+            }
+
+            ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(format!(
                     "Нажмите {} (или плавающую кнопку / «Диктовать» сверху) и скажите фразу — текст появится ниже:",
@@ -1142,8 +1299,26 @@ impl GovorunApp {
             ui.add_space(6.0);
             if ui
                 .checkbox(
+                    &mut settings.mute_other_audio,
+                    "Приглушать звук компьютера (музыку / видео) на время записи",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .checkbox(
                     &mut settings.play_sounds,
                     "Звуковые сигналы начала, завершения и отмены",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut settings.streaming_live_preview,
+                    "Живая расшифровка прямо во время речи (текст появляется в индикаторе на лету)",
                 )
                 .changed()
             {
@@ -1152,12 +1327,30 @@ impl GovorunApp {
         });
 
         ui.add_space(12.0);
-        section_title(ui, "Обработка текста");
+        section_title(ui, "Умная обработка текста");
         card_frame(ui, |ui| {
             if ui
                 .checkbox(
                     &mut settings.voice_commands_enabled,
-                    "Голосовые команды: «новый абзац», «новая строка», «следующий пункт»",
+                    "Голосовые команды: «новый абзац», «новая строка», «следующий пункт», «отменить последнее»",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut settings.smart_self_correction,
+                    "Чистка оговорок и списков («в пятницу, нет, в субботу» → «в субботу», «во-первых… во-вторых…»)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut settings.format_numbers_and_dates,
+                    "Оформлять числа, валюту и даты («двадцать пять тысяч рублей» → 25 000 ₽)",
                 )
                 .changed()
             {
@@ -1192,7 +1385,8 @@ impl GovorunApp {
             }
 
             ui.add_space(6.0);
-            let sample_raw = "Эээ, привет, новый абзац следующий пункт проверить гитеа.";
+            let sample_raw =
+                "Эээ, встреча в пятницу, нет, в субботу на двадцать пять тысяч рублей. Новый абзац следующий пункт проверить гитеа.";
             let sample_out = process_dictated_text(sample_raw, &settings);
             egui::Frame::NONE
                 .fill(egui::Color32::from_rgb(17, 21, 30))
@@ -1209,6 +1403,94 @@ impl GovorunApp {
                             .size(12.0)
                             .color(egui::Color32::from_rgb(186, 230, 253)),
                     );
+                });
+        });
+
+        ui.add_space(12.0);
+        card_frame(ui, |ui| {
+            egui::CollapsingHeader::new("Локальный ИИ-редактор (опционально, 100% на вашем ПК)")
+                .default_open(settings.local_ai.enabled)
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(
+                            "Базовая умная редактура уже работает мгновенно без скачивания. Если на ПК установлен Ollama или LM Studio (например qwen2.5:3b), можно подключить его здесь — запросы идут строго на 127.0.0.1 и никуда не отправляются.",
+                        )
+                        .size(11.5)
+                        .color(egui::Color32::from_rgb(145, 155, 175)),
+                    );
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(
+                            &mut settings.local_ai.enabled,
+                            "Включить дополнительную редактуру через локальный ИИ",
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Адрес (localhost):");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut settings.local_ai.endpoint_url)
+                                    .desired_width(280.0),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Модель:");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut settings.local_ai.model_name)
+                                    .desired_width(180.0),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !snap.local_ai_testing,
+                                egui::Button::new(if snap.local_ai_testing {
+                                    "Проверка…"
+                                } else {
+                                    "Проверить локальный ИИ"
+                                }),
+                            )
+                            .clicked()
+                        {
+                            let _ = self.cmd_tx.send(CoreCommand::ApplySettings(settings.clone()));
+                            let _ = self.cmd_tx.send(CoreCommand::TestLocalAi);
+                        }
+                    });
+                    ui.label(
+                        egui::RichText::new("Своя инструкция (необязательно — если пусто, подбирается под профиль):")
+                            .size(11.5)
+                            .color(egui::Color32::from_rgb(145, 155, 175)),
+                    );
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut settings.local_ai.custom_prompt)
+                                .hint_text("Например: Пиши максимально кратко и структурируй в список")
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if let Some((msg, is_err)) = &snap.local_ai_status {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(msg).size(12.0).color(if *is_err {
+                                egui::Color32::from_rgb(248, 113, 113)
+                            } else {
+                                egui::Color32::from_rgb(56, 211, 159)
+                            }),
+                        );
+                    }
                 });
         });
 
@@ -1268,6 +1550,115 @@ impl GovorunApp {
 
         if changed {
             let _ = self.cmd_tx.send(CoreCommand::ApplySettings(settings));
+        }
+    }
+
+    fn render_audio_files_tab(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
+        section_title(ui, "Расшифровка аудиофайлов (100% локально)");
+        card_frame(ui, |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Перетащите аудиофайл прямо в это окно (.mp3, .wav, .ogg, .m4a, .flac, .aac — записи созвонов, интервью или голосовые из Telegram) либо выберите файл кнопкой ниже.",
+                )
+                .size(12.5)
+                .color(egui::Color32::from_rgb(175, 190, 210)),
+            );
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                let busy = snap.file_transcribing || snap.phase != DictationPhase::Idle;
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Выбрать аудиофайл…"))
+                    .clicked()
+                {
+                    let tx = self.cmd_tx.clone();
+                    thread::spawn(move || {
+                        if let Some(path) = pick_audio_file_native() {
+                            let _ = tx.send(CoreCommand::TranscribeFile(path));
+                        }
+                    });
+                }
+
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.manual_file_path)
+                        .hint_text("Или вставьте путь к файлу…")
+                        .desired_width(240.0),
+                );
+                if ui
+                    .add_enabled(
+                        !busy && !self.manual_file_path.trim().is_empty(),
+                        egui::Button::new("Расшифровать"),
+                    )
+                    .clicked()
+                {
+                    let p = std::path::PathBuf::from(
+                        self.manual_file_path.trim().trim_matches('"'),
+                    );
+                    self.file_save_feedback = None;
+                    let _ = self.cmd_tx.send(CoreCommand::TranscribeFile(p));
+                }
+            });
+
+            if snap.file_transcribing {
+                ui.add_space(8.0);
+                ui.label(format!("Расшифровка «{}»…", snap.file_name));
+                ui.add(egui::ProgressBar::new(snap.file_progress).show_percentage());
+            }
+
+            if let Some((msg, is_err)) = &snap.file_status {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(msg).size(12.0).color(if *is_err {
+                        egui::Color32::from_rgb(248, 113, 113)
+                    } else {
+                        egui::Color32::from_rgb(56, 211, 159)
+                    }),
+                );
+            }
+        });
+
+        if !snap.file_result_text.is_empty() {
+            ui.add_space(10.0);
+            section_title(ui, "Результат расшифровки");
+            card_frame(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Копировать текст").clicked() {
+                        clipboard::copy_to_clipboard(&snap.file_result_text);
+                        self.file_save_feedback = Some("Текст скопирован в буфер обмена.".into());
+                    }
+                    if let Some(src_path) = &snap.file_last_path {
+                        if ui.button("Сохранить .txt рядом с файлом").clicked() {
+                            let txt_path = src_path.with_extension("txt");
+                            match std::fs::write(&txt_path, &snap.file_result_text) {
+                                Ok(()) => {
+                                    self.file_save_feedback = Some(format!(
+                                        "Сохранено: {}",
+                                        txt_path.display()
+                                    ));
+                                }
+                                Err(e) => {
+                                    self.file_save_feedback =
+                                        Some(format!("Ошибка сохранения: {e}"));
+                                }
+                            }
+                        }
+                    }
+                });
+                if let Some(fb) = &self.file_save_feedback {
+                    ui.label(
+                        egui::RichText::new(fb)
+                            .size(11.5)
+                            .color(egui::Color32::from_rgb(56, 211, 159)),
+                    );
+                }
+                ui.add_space(6.0);
+                let mut view_text = snap.file_result_text.clone();
+                ui.add(
+                    egui::TextEdit::multiline(&mut view_text)
+                        .desired_rows(12)
+                        .desired_width(f32::INFINITY),
+                );
+            });
         }
     }
 
@@ -1855,6 +2246,42 @@ impl GovorunApp {
             });
         }
 
+        if let Some((from, to)) = self.learning_suggestion.clone() {
+            ui.add_space(6.0);
+            egui::Frame::NONE
+                .fill(egui::Color32::from_rgb(20, 48, 42))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Запомнить замену «{from} → {to}» в словаре на будущее?"
+                            ))
+                            .strong()
+                            .color(egui::Color32::from_rgb(110, 231, 183)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Нет").clicked() {
+                                self.learning_suggestion = None;
+                            }
+                            if ui.button("Запомнить").clicked() {
+                                let mut s = snap.settings.clone();
+                                if !s
+                                    .replacements
+                                    .iter()
+                                    .any(|r| r.from.trim().eq_ignore_ascii_case(&from))
+                                {
+                                    s.replacements.push(ReplacementRule::new(from, to));
+                                    let _ = self.cmd_tx.send(CoreCommand::ApplySettings(s));
+                                }
+                                self.learning_suggestion = None;
+                            }
+                        });
+                    });
+                });
+        }
+
         ui.add_space(8.0);
 
         let query = self.history_search.trim().to_lowercase();
@@ -1880,6 +2307,7 @@ impl GovorunApp {
 
         for rec in filtered {
             card_frame(ui, |ui| {
+                let is_editing = self.editing_history_id == Some(rec.id);
                 ui.horizontal(|ui| {
                     let ts = rec
                         .created_at
@@ -1900,16 +2328,10 @@ impl GovorunApp {
                         if ui.button("Удалить").clicked() {
                             let _ = self.cmd_tx.send(CoreCommand::DeleteHistoryItem(rec.id));
                         }
-                        if ui.button("В словарь").clicked() {
-                            let first_word = rec
-                                .text
-                                .split_whitespace()
-                                .next()
-                                .unwrap_or(&rec.text)
-                                .trim_matches(|c: char| !c.is_alphanumeric());
-                            self.new_rule_from = first_word.to_string();
-                            self.new_rule_to = first_word.to_string();
-                            self.active_tab = SettingsTab::Dictionary;
+                        if !is_editing && ui.button("Исправить").clicked() {
+                            self.editing_history_id = Some(rec.id);
+                            self.editing_history_old = rec.text.clone();
+                            self.editing_history_draft = rec.text.clone();
                         }
                         if ui.button("Копировать").clicked() {
                             clipboard::copy_to_clipboard(&rec.text);
@@ -1917,7 +2339,36 @@ impl GovorunApp {
                     });
                 });
                 ui.add_space(3.0);
-                ui.label(egui::RichText::new(&rec.text).size(13.5));
+                if is_editing {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.editing_history_draft)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Сохранить правку").clicked() {
+                            let new_txt = self.editing_history_draft.trim().to_string();
+                            if !new_txt.is_empty() && new_txt != self.editing_history_old {
+                                if let Some(pair) =
+                                    suggest_replacement_from_edit(&self.editing_history_old, &new_txt)
+                                {
+                                    self.learning_suggestion = Some(pair);
+                                }
+                                let _ = self.cmd_tx.send(CoreCommand::UpdateHistoryItem {
+                                    id: rec.id,
+                                    new_text: new_txt,
+                                });
+                            }
+                            self.editing_history_id = None;
+                        }
+                        if ui.button("Отмена").clicked() {
+                            self.editing_history_id = None;
+                        }
+                    });
+                } else {
+                    ui.label(egui::RichText::new(&rec.text).size(13.5));
+                }
             });
             ui.add_space(6.0);
         }
@@ -1951,6 +2402,14 @@ struct UiSnapshot {
     mic_test_active: bool,
     mic_test_level: f32,
     mic_test_error: Option<String>,
+    local_ai_testing: bool,
+    local_ai_status: Option<(String, bool)>,
+    file_transcribing: bool,
+    file_progress: f32,
+    file_name: String,
+    file_last_path: Option<std::path::PathBuf>,
+    file_result_text: String,
+    file_status: Option<(String, bool)>,
 }
 
 impl From<&SharedUiState> for UiSnapshot {
@@ -1994,6 +2453,14 @@ impl From<&SharedUiState> for UiSnapshot {
             mic_test_active: s.mic_test_active,
             mic_test_level: s.mic_test_level,
             mic_test_error: s.mic_test_error.clone(),
+            local_ai_testing: s.local_ai_testing,
+            local_ai_status: s.local_ai_status.clone(),
+            file_transcribing: s.file_transcribing,
+            file_progress: s.file_progress,
+            file_name: s.file_name.clone(),
+            file_last_path: s.file_last_path.clone(),
+            file_result_text: s.file_result_text.clone(),
+            file_status: s.file_status.clone(),
         }
     }
 }
@@ -2061,6 +2528,13 @@ fn spawn_core_worker(
 
             let mut phase = DictationPhase::LoadingModel;
             let mut is_capturing = false;
+            type StreamTuple = (
+                Arc<AtomicBool>,
+                Arc<Mutex<Option<LiveStreamingSession>>>,
+                thread::JoinHandle<()>,
+            );
+            let mut active_stream: Option<StreamTuple> = None;
+            let mut active_recording_profile = DictationProfile::Business;
 
             let commit_hotkey = |store: &mut SettingsStore,
                                  hotkey: &HotkeyMonitor,
@@ -2131,6 +2605,9 @@ fn spawn_core_worker(
                                    hud: &HudController,
                                    floating_btn: &FloatingButtonController,
                                    hotkey: &HotkeyMonitor,
+                                   engine: &TinyAsrEngine,
+                                   active_stream: &mut Option<StreamTuple>,
+                                   active_recording_profile: &mut DictationProfile,
                                    cfg: &StoredSettings,
                                    shared: &Arc<Mutex<SharedUiState>>,
                                    ctx: &egui::Context,
@@ -2145,8 +2622,18 @@ fn spawn_core_worker(
                         st.mic_test_level = 0.0;
                     }
                 }
+                let fg_proc = clipboard::active_process_name();
+                *active_recording_profile = cfg.active_profile.resolve_for_app(fg_proc.as_deref());
+                diag::log(format!(
+                    "Start recording (app={:?}, profile={:?}, live={})",
+                    fg_proc, *active_recording_profile, cfg.streaming_live_preview
+                ));
+
                 if cfg.play_sounds {
                     sound::play(SoundCue::Start);
+                }
+                if cfg.mute_other_audio {
+                    sound::mute_output_if_needed();
                 }
                 let hud_cb = hud.clone();
                 let btn_cb = floating_btn.clone();
@@ -2160,18 +2647,60 @@ fn spawn_core_worker(
                     Ok(()) => {
                         *phase = DictationPhase::Recording;
                         hotkey.set_recording(true);
+                        hud.set_live_text("");
                         hud.show_recording(0.15);
                         floating_btn.set_mode(FloatingButtonMode::Recording { level: 0.15 });
+
+                        if cfg.streaming_live_preview {
+                            if let Ok(sess) =
+                                engine.start_live_session(&cfg.language_code, cfg.beam_width)
+                            {
+                                let stop_flag = Arc::new(AtomicBool::new(false));
+                                let sess_box = Arc::new(Mutex::new(Some(sess)));
+                                let mut reader = recorder.sample_reader();
+                                let stop_bg = stop_flag.clone();
+                                let sess_bg = sess_box.clone();
+                                let hud_bg = hud.clone();
+                                let handle = thread::spawn(move || {
+                                    while !stop_bg.load(Ordering::Relaxed) {
+                                        let chunk = reader.take_new_samples();
+                                        if !chunk.is_empty() {
+                                            if let Ok(mut guard) = sess_bg.lock() {
+                                                if let Some(s) = guard.as_mut() {
+                                                    let live = s.push(&chunk);
+                                                    if !live.is_empty() {
+                                                        hud_bg.set_live_text(&live);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        thread::sleep(Duration::from_millis(110));
+                                    }
+                                    // Final drain of remaining buffered samples before finish()
+                                    let tail = reader.take_new_samples();
+                                    if !tail.is_empty() {
+                                        if let Ok(mut guard) = sess_bg.lock() {
+                                            if let Some(s) = guard.as_mut() {
+                                                let _ = s.push(&tail);
+                                            }
+                                        }
+                                    }
+                                });
+                                *active_stream = Some((stop_flag, sess_box, handle));
+                            }
+                        }
+
                         update_ui(
                             shared,
                             phase,
-                            "Запись речи…".into(),
+                            format!("Запись речи ({})…", active_recording_profile.short_title()),
                             "запись речи…".into(),
                             ctx,
                             win_vis,
                         );
                     }
                     Err(err) => {
+                        sound::restore_output_mute_if_needed();
                         if cfg.play_sounds {
                             sound::play(SoundCue::Error);
                         }
@@ -2194,6 +2723,8 @@ fn spawn_core_worker(
                                     hud: &HudController,
                                     floating_btn: &FloatingButtonController,
                                     hotkey: &HotkeyMonitor,
+                                    active_stream: &mut Option<StreamTuple>,
+                                    resolved_profile: DictationProfile,
                                     cfg: &StoredSettings,
                                     engine: &TinyAsrEngine,
                                     cmd_tx: &Sender<CoreCommand>,
@@ -2205,9 +2736,15 @@ fn spawn_core_worker(
                 }
                 hotkey.set_recording(false);
                 let (samples, peak_level) = recorder.stop_and_collect();
+                sound::restore_output_mute_if_needed();
+                let stream_opt = active_stream.take();
                 let duration_sec = samples.len() as f64 / 16_000.0;
 
                 if duration_sec < 0.15 {
+                    if let Some((stop_flag, _, join)) = stream_opt {
+                        stop_flag.store(true, Ordering::SeqCst);
+                        let _ = join.join();
+                    }
                     *phase = DictationPhase::Idle;
                     hud.hide();
                     floating_btn.set_mode(FloatingButtonMode::Idle);
@@ -2247,14 +2784,48 @@ fn spawn_core_worker(
                 let eng = engine.clone();
                 let langs = cfg.language_code.clone();
                 let beam = cfg.beam_width;
+                let cfg_clone = cfg.clone();
                 let tx = cmd_tx.clone();
                 let ctx_bg = ctx.clone();
                 let vis_bg = win_vis.clone();
                 thread::spawn(move || {
-                    let result = eng.transcribe(&samples, &langs, beam);
+                    let mut result = if let Some((stop_flag, sess_box, join)) = stream_opt {
+                        stop_flag.store(true, Ordering::SeqCst);
+                        let _ = join.join();
+                        let taken = sess_box.lock().ok().and_then(|mut g| g.take());
+                        if let Some(sess) = taken {
+                            Ok(sess.finish())
+                        } else {
+                            eng.transcribe(&samples, &langs, beam)
+                        }
+                    } else {
+                        eng.transcribe(&samples, &langs, beam)
+                    };
+
+                    // Optional localhost AI refinement on background thread (strictly 127.0.0.1)
+                    if let Ok(ref mut tr) = result {
+                        if cfg_clone.local_ai.enabled
+                            && resolved_profile != DictationProfile::Verbatim
+                            && !tr.text.trim().is_empty()
+                            && !is_standalone_undo_command(&tr.text)
+                        {
+                            let pre = process_dictated_text_for_profile(
+                                &tr.text,
+                                &cfg_clone,
+                                resolved_profile,
+                            );
+                            if let Ok(refined) =
+                                refine_with_local_ai(&pre, &cfg_clone.local_ai, resolved_profile)
+                            {
+                                tr.text = refined;
+                            }
+                        }
+                    }
+
                     let _ = tx.send(CoreCommand::TranscriptionDone {
                         result,
                         duration_sec,
+                        resolved_profile,
                     });
                     if vis_bg.load(Ordering::Relaxed) {
                         ctx_bg.request_repaint();
@@ -2265,7 +2836,12 @@ fn spawn_core_worker(
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
                     CoreCommand::Tray(TrayAction::Quit) => {
+                        if let Some((stop_flag, _, join)) = active_stream.take() {
+                            stop_flag.store(true, Ordering::SeqCst);
+                            let _ = join.join();
+                        }
                         recorder.stop_and_discard();
+                        sound::restore_output_mute_if_needed();
                         hud.hide();
                         floating_btn.set_enabled(false);
                         break;
@@ -2395,6 +2971,8 @@ fn spawn_core_worker(
                                 &hud,
                                 &floating_btn,
                                 &hotkey,
+                                &mut active_stream,
+                                active_recording_profile,
                                 &store.settings,
                                 &engine,
                                 &cmd_tx,
@@ -2409,6 +2987,9 @@ fn spawn_core_worker(
                                 &hud,
                                 &floating_btn,
                                 &hotkey,
+                                &engine,
+                                &mut active_stream,
+                                &mut active_recording_profile,
                                 &store.settings,
                                 &shared,
                                 &egui_ctx,
@@ -2434,6 +3015,9 @@ fn spawn_core_worker(
                                         &hud,
                                         &floating_btn,
                                         &hotkey,
+                                        &engine,
+                                        &mut active_stream,
+                                        &mut active_recording_profile,
                                         &store.settings,
                                         &shared,
                                         &egui_ctx,
@@ -2449,6 +3033,9 @@ fn spawn_core_worker(
                                         &hud,
                                         &floating_btn,
                                         &hotkey,
+                                        &engine,
+                                        &mut active_stream,
+                                        &mut active_recording_profile,
                                         &store.settings,
                                         &shared,
                                         &egui_ctx,
@@ -2461,6 +3048,8 @@ fn spawn_core_worker(
                                         &hud,
                                         &floating_btn,
                                         &hotkey,
+                                        &mut active_stream,
+                                        active_recording_profile,
                                         &store.settings,
                                         &engine,
                                         &cmd_tx,
@@ -2481,6 +3070,8 @@ fn spawn_core_worker(
                                     &hud,
                                     &floating_btn,
                                     &hotkey,
+                                    &mut active_stream,
+                                    active_recording_profile,
                                     &store.settings,
                                     &engine,
                                     &cmd_tx,
@@ -2492,8 +3083,13 @@ fn spawn_core_worker(
                         }
                         HotkeyEvent::Cancel => {
                             if phase == DictationPhase::Recording {
+                                if let Some((stop_flag, _, join)) = active_stream.take() {
+                                    stop_flag.store(true, Ordering::SeqCst);
+                                    let _ = join.join();
+                                }
                                 hotkey.set_recording(false);
                                 recorder.stop_and_discard();
+                                sound::restore_output_mute_if_needed();
                                 hud.hide();
                                 floating_btn.set_mode(FloatingButtonMode::Idle);
                                 if store.settings.play_sounds {
@@ -2710,12 +3306,36 @@ fn spawn_core_worker(
                     CoreCommand::TranscriptionDone {
                         result,
                         duration_sec,
+                        resolved_profile,
                     } => {
                         phase = DictationPhase::Idle;
                         floating_btn.set_mode(FloatingButtonMode::Idle);
                         match result {
                             Ok(tr) => {
-                                let text = process_dictated_text(&tr.text, &store.settings);
+                                if store.settings.voice_commands_enabled
+                                    && is_standalone_undo_command(&tr.text)
+                                {
+                                    hud.hide();
+                                    let undone = clipboard::send_ctrl_z();
+                                    update_ui(
+                                        &shared,
+                                        &phase,
+                                        if undone {
+                                            "Отменено последнее действие (Ctrl+Z)".into()
+                                        } else {
+                                            "Команда «отменить последнее» распознана".into()
+                                        },
+                                        "готов".into(),
+                                        &egui_ctx,
+                                        &window_visible,
+                                    );
+                                    continue;
+                                }
+                                let text = process_dictated_text_for_profile(
+                                    &tr.text,
+                                    &store.settings,
+                                    resolved_profile,
+                                );
                                 if text.trim().is_empty() {
                                     hud.hide();
                                     update_ui(
@@ -3050,6 +3670,13 @@ fn spawn_core_worker(
                         }
                         egui_ctx.request_repaint();
                     }
+                    CoreCommand::UpdateHistoryItem { id, new_text } => {
+                        store.update_record_text(id, new_text);
+                        if let Ok(mut st) = shared.lock() {
+                            st.history = store.history.clone();
+                        }
+                        egui_ctx.request_repaint();
+                    }
                     CoreCommand::RestoreHistory(records) => {
                         store.restore_history(records);
                         if let Ok(mut st) = shared.lock() {
@@ -3057,10 +3684,163 @@ fn spawn_core_worker(
                         }
                         egui_ctx.request_repaint();
                     }
+                    CoreCommand::TestLocalAi => {
+                        if let Ok(mut st) = shared.lock() {
+                            st.local_ai_testing = true;
+                            st.local_ai_status = None;
+                        }
+                        let cfg = store.settings.local_ai.clone();
+                        let tx = cmd_tx.clone();
+                        let ctx_bg = egui_ctx.clone();
+                        thread::spawn(move || {
+                            let res = test_local_ai_connection(&cfg);
+                            let _ = tx.send(CoreCommand::LocalAiTestDone(res));
+                            ctx_bg.request_repaint();
+                        });
+                    }
+                    CoreCommand::LocalAiTestDone(res) => {
+                        if let Ok(mut st) = shared.lock() {
+                            st.local_ai_testing = false;
+                            st.local_ai_status = Some(match res {
+                                Ok(msg) => (msg, false),
+                                Err(err) => (err, true),
+                            });
+                        }
+                        egui_ctx.request_repaint();
+                    }
+                    CoreCommand::TranscribeFile(path) => {
+                        let file_name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("audio")
+                            .to_string();
+                        if let Ok(mut st) = shared.lock() {
+                            if st.file_transcribing {
+                                continue;
+                            }
+                            st.file_transcribing = true;
+                            st.file_progress = 0.05;
+                            st.file_name = file_name.clone();
+                            st.file_status = None;
+                        }
+                        egui_ctx.request_repaint();
+
+                        let eng = engine.clone();
+                        let cfg = store.settings.clone();
+                        let tx = cmd_tx.clone();
+                        let ctx_bg = egui_ctx.clone();
+                        thread::spawn(move || {
+                            let res = (|| -> Result<(String, f64, u64), String> {
+                                let (pcm, duration_sec) =
+                                    audio_file::decode_audio_file_to_16k_mono(&path)?;
+                                let tx_p = tx.clone();
+                                let ctx_p = ctx_bg.clone();
+                                let tr = eng.transcribe_with_progress(
+                                    &pcm,
+                                    &cfg.language_code,
+                                    cfg.beam_width,
+                                    move |p| {
+                                        let _ = tx_p.send(CoreCommand::FileTranscribeProgress(
+                                            0.15 + p * 0.85,
+                                        ));
+                                        ctx_p.request_repaint();
+                                    },
+                                )?;
+                                let formatted = process_dictated_text_for_profile(
+                                    &tr.text,
+                                    &cfg,
+                                    DictationProfile::Business,
+                                )
+                                .trim()
+                                .to_string();
+                                Ok((formatted, duration_sec, tr.elapsed_ms))
+                            })();
+                            let _ = tx.send(CoreCommand::FileTranscribeDone {
+                                file_name,
+                                path,
+                                result: res,
+                            });
+                            ctx_bg.request_repaint();
+                        });
+                    }
+                    CoreCommand::FileTranscribeProgress(p) => {
+                        if let Ok(mut st) = shared.lock() {
+                            st.file_progress = p.clamp(0.0, 1.0);
+                        }
+                    }
+                    CoreCommand::FileTranscribeDone {
+                        file_name,
+                        path,
+                        result,
+                    } => {
+                        if let Ok(mut st) = shared.lock() {
+                            st.file_transcribing = false;
+                            st.file_progress = 0.0;
+                            match result {
+                                Ok((text, dur, ms)) => {
+                                    st.file_result_text = text.clone();
+                                    st.file_last_path = Some(path);
+                                    st.file_status = Some((
+                                        format!(
+                                            "Готово! «{file_name}» ({dur:.1} с) расшифрован за {ms} мс."
+                                        ),
+                                        false,
+                                    ));
+                                    if !text.is_empty() {
+                                        store.add_record(DictationRecord {
+                                            id: uuid::Uuid::new_v4(),
+                                            created_at: chrono::Utc::now(),
+                                            text,
+                                            language: store.settings.language_code.clone(),
+                                            audio_duration_sec: dur,
+                                            recognition_time_ms: ms,
+                                        });
+                                        st.history = store.history.clone();
+                                    }
+                                }
+                                Err(err) => {
+                                    st.file_status = Some((err, true));
+                                }
+                            }
+                        }
+                        egui_ctx.request_repaint();
+                    }
                 }
             }
         })
         .ok();
+}
+
+#[cfg(windows)]
+fn pick_audio_file_native() -> Option<std::path::PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = concat!(
+        "Add-Type -AssemblyName System.Windows.Forms; ",
+        "$d = New-Object System.Windows.Forms.OpenFileDialog; ",
+        "$d.Title = 'Выберите аудиофайл для расшифровки'; ",
+        "$d.Filter = 'Аудиофайлы (*.mp3;*.wav;*.ogg;*.m4a;*.flac;*.aac;*.mp4)|*.mp3;*.wav;*.ogg;*.m4a;*.flac;*.aac;*.mp4|Все файлы (*.*)|*.*'; ",
+        "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $d.FileName }"
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(s))
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_audio_file_native() -> Option<std::path::PathBuf> {
+    None
 }
 
 fn open_external_url(url: &str) {

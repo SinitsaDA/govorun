@@ -299,6 +299,80 @@ struct DictionaryBundle: Codable {
     var snippets: [VoiceSnippet] = []
 }
 
+enum DictationProfile: String, Codable, CaseIterable, Identifiable {
+    case auto
+    case messenger
+    case business
+    case code
+    case verbatim
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Авто (по активному окну)"
+        case .messenger: return "Мессенджер (живой стиль, без точки)"
+        case .business: return "Письма и документы (деловой стиль)"
+        case .code: return "Код и заметки (минимум правок)"
+        case .verbatim: return "Дословно (как сказано)"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .auto: return "Авто"
+        case .messenger: return "Мессенджер"
+        case .business: return "Письма"
+        case .code: return "Код"
+        case .verbatim: return "Дословно"
+        }
+    }
+
+    func resolve(forBundleID bundleID: String?) -> DictationProfile {
+        if self != .auto { return self }
+        let b = (bundleID ?? "").lowercased()
+        if b.isEmpty { return .business }
+        if b.contains("telegram") || b.contains("whatsapp") || b.contains("slack")
+            || b.contains("discord") || b.contains("mobilesms") || b.contains("signal")
+            || b.contains("viber") || b.contains("skype") || b.contains("teams")
+            || b.contains("vk") || b.contains("mattermost") {
+            return .messenger
+        }
+        if b.contains("xcode") || b.contains("vscode") || b.contains("cursor")
+            || b.contains("jetbrains") || b.contains("intellij") || b.contains("pycharm")
+            || b.contains("terminal") || b.contains("iterm") || b.contains("warp")
+            || b.contains("zed") || b.contains("sublime") || b.contains("windsurf")
+            || b.contains("antigravity") {
+            return .code
+        }
+        return .business
+    }
+}
+
+struct LocalAIConfig: Codable, Equatable {
+    var enabled: Bool = false
+    var endpointURL: String = "http://127.0.0.1:11434/v1/chat/completions"
+    var model: String = "qwen2.5:3b"
+    var timeoutSec: Int = 12
+    var systemPrompt: String = "Ты корректор диктовки. Исправь оговорки, пунктуацию и структуру текста, сохранив исходный смысл и язык. Верни только готовый текст без пояснений."
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, endpointURL, model, timeoutSec, systemPrompt
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = LocalAIConfig()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        endpointURL = try c.decodeIfPresent(String.self, forKey: .endpointURL) ?? d.endpointURL
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? d.model
+        timeoutSec = try c.decodeIfPresent(Int.self, forKey: .timeoutSec) ?? d.timeoutSec
+        systemPrompt = try c.decodeIfPresent(String.self, forKey: .systemPrompt) ?? d.systemPrompt
+    }
+}
+
 let kHistoryRetentionForever = 36500
 
 struct StoredSettings: Codable, Equatable {
@@ -317,6 +391,7 @@ struct StoredSettings: Codable, Equatable {
     var showHUD: Bool = true
     var hudPosition: HUDPosition = .notch
     var hudAnimation: HUDAnimationStyle = .flow
+    var streamingLivePreview: Bool = true
     var floatingButtonEnabled: Bool = false
     var floatingButtonX: Double? = nil
     var floatingButtonY: Double? = nil
@@ -325,6 +400,10 @@ struct StoredSettings: Codable, Equatable {
     var stripTrailingPeriod: Bool = false
     var voiceCommandsEnabled: Bool = true
     var removeFillerWords: Bool = false
+    var formatNumbersAndDates: Bool = true
+    var smartSelfCorrection: Bool = true
+    var activeProfile: DictationProfile = .auto
+    var localAI: LocalAIConfig = LocalAIConfig()
     var historyRetentionDays: Int = kHistoryRetentionForever
     var beamWidth: Int = 4
     var replacements: [ReplacementRule] = [
@@ -338,8 +417,10 @@ struct StoredSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case hotkey, triggerMode, activeModelID, languageCode, language, autoCheckUpdates, offlineMode
         case preferredMicUID, avoidBluetoothMic, muteOtherAudio, playSounds
-        case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, floatingButtonEnabled, floatingButtonX, floatingButtonY, showHistoryInMenuBar
-        case appendTrailingSpace, stripTrailingPeriod, voiceCommandsEnabled, removeFillerWords, historyRetentionDays
+        case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, streamingLivePreview
+        case floatingButtonEnabled, floatingButtonX, floatingButtonY, showHistoryInMenuBar
+        case appendTrailingSpace, stripTrailingPeriod, voiceCommandsEnabled, removeFillerWords
+        case formatNumbersAndDates, smartSelfCorrection, activeProfile, localAI, historyRetentionDays
         case beamWidth, replacements, voiceSnippets
     }
 
@@ -373,6 +454,7 @@ struct StoredSettings: Codable, Equatable {
             hudPosition = showHUD ? d.hudPosition : .off
         }
         hudAnimation = try c.decodeIfPresent(HUDAnimationStyle.self, forKey: .hudAnimation) ?? d.hudAnimation
+        streamingLivePreview = try c.decodeIfPresent(Bool.self, forKey: .streamingLivePreview) ?? d.streamingLivePreview
         floatingButtonEnabled = try c.decodeIfPresent(Bool.self, forKey: .floatingButtonEnabled) ?? d.floatingButtonEnabled
         floatingButtonX = try c.decodeIfPresent(Double.self, forKey: .floatingButtonX)
         floatingButtonY = try c.decodeIfPresent(Double.self, forKey: .floatingButtonY)
@@ -381,6 +463,10 @@ struct StoredSettings: Codable, Equatable {
         stripTrailingPeriod = try c.decodeIfPresent(Bool.self, forKey: .stripTrailingPeriod) ?? d.stripTrailingPeriod
         voiceCommandsEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceCommandsEnabled) ?? d.voiceCommandsEnabled
         removeFillerWords = try c.decodeIfPresent(Bool.self, forKey: .removeFillerWords) ?? d.removeFillerWords
+        formatNumbersAndDates = try c.decodeIfPresent(Bool.self, forKey: .formatNumbersAndDates) ?? d.formatNumbersAndDates
+        smartSelfCorrection = try c.decodeIfPresent(Bool.self, forKey: .smartSelfCorrection) ?? d.smartSelfCorrection
+        activeProfile = try c.decodeIfPresent(DictationProfile.self, forKey: .activeProfile) ?? d.activeProfile
+        localAI = try c.decodeIfPresent(LocalAIConfig.self, forKey: .localAI) ?? d.localAI
         historyRetentionDays = try c.decodeIfPresent(Int.self, forKey: .historyRetentionDays) ?? d.historyRetentionDays
         beamWidth = try c.decodeIfPresent(Int.self, forKey: .beamWidth) ?? d.beamWidth
         replacements = try c.decodeIfPresent([ReplacementRule].self, forKey: .replacements) ?? d.replacements
@@ -404,6 +490,7 @@ struct StoredSettings: Codable, Equatable {
         try c.encode(hudPosition != .off, forKey: .showHUD)
         try c.encode(hudPosition, forKey: .hudPosition)
         try c.encode(hudAnimation, forKey: .hudAnimation)
+        try c.encode(streamingLivePreview, forKey: .streamingLivePreview)
         try c.encode(floatingButtonEnabled, forKey: .floatingButtonEnabled)
         try c.encodeIfPresent(floatingButtonX, forKey: .floatingButtonX)
         try c.encodeIfPresent(floatingButtonY, forKey: .floatingButtonY)
@@ -412,6 +499,10 @@ struct StoredSettings: Codable, Equatable {
         try c.encode(stripTrailingPeriod, forKey: .stripTrailingPeriod)
         try c.encode(voiceCommandsEnabled, forKey: .voiceCommandsEnabled)
         try c.encode(removeFillerWords, forKey: .removeFillerWords)
+        try c.encode(formatNumbersAndDates, forKey: .formatNumbersAndDates)
+        try c.encode(smartSelfCorrection, forKey: .smartSelfCorrection)
+        try c.encode(activeProfile, forKey: .activeProfile)
+        try c.encode(localAI, forKey: .localAI)
         try c.encode(historyRetentionDays, forKey: .historyRetentionDays)
         try c.encode(beamWidth, forKey: .beamWidth)
         try c.encode(replacements, forKey: .replacements)
@@ -483,6 +574,11 @@ final class SettingsStore: ObservableObject {
 
     func deleteRecord(id: UUID) {
         history.removeAll { $0.id == id }
+    }
+
+    func updateRecordText(id: UUID, newText: String) {
+        guard let idx = history.firstIndex(where: { $0.id == id }) else { return }
+        history[idx].text = newText
     }
 
     func restoreHistory(_ records: [DictationRecord]) {

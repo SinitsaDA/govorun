@@ -47,6 +47,7 @@ import ru.sinitsada.govorun.data.TextProcessor
 import ru.sinitsada.govorun.ime.KeyboardThemeResolver
 import ru.sinitsada.govorun.model.AnimationStyle
 import ru.sinitsada.govorun.model.AppSettings
+import ru.sinitsada.govorun.model.DictationProfile
 import ru.sinitsada.govorun.model.KeyboardStyle
 import ru.sinitsada.govorun.model.KeyboardThemeMode
 import ru.sinitsada.govorun.model.LanguageChoice
@@ -60,6 +61,10 @@ import ru.sinitsada.govorun.ui.components.VoiceWaveCanvas
 fun SettingsScreen(
     settings: AppSettings,
     availableLanguages: List<String>,
+    isTestingLocalAi: Boolean,
+    localAiTestStatus: String?,
+    localAiTestOk: Boolean,
+    onTestLocalAi: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onExportDictionary: () -> Unit,
     onImportDictionary: () -> String
@@ -70,6 +75,7 @@ fun SettingsScreen(
     var newSnippetTrigger by remember { mutableStateOf("") }
     var newSnippetExpansion by remember { mutableStateOf("") }
     var dictStatus by remember { mutableStateOf<String?>(null) }
+    var showLocalAiConfig by remember { mutableStateOf(settings.localAi.enabled) }
     var editingRule by remember { mutableStateOf<ReplacementRule?>(null) }
     var editFrom by remember { mutableStateOf("") }
     var editTo by remember { mutableStateOf("") }
@@ -175,11 +181,31 @@ fun SettingsScreen(
             )
         }
 
-        // Smart Text Processing + Live Preview
-        SettingsCard(title = "Обработка текста") {
+        // Smart Text Processing + Profiles + Local AI Editor (v2.0.0)
+        SettingsCard(title = "Профиль стиля и обработка текста") {
+            Text(
+                text = "Профиль диктовки (в режиме «Авто» сам подстраивается под Telegram/WhatsApp или письма):",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (prof in DictationProfile.entries) {
+                    FilterChip(
+                        selected = settings.activeProfile == prof,
+                        onClick = { onUpdateSettings { it.copy(activeProfile = prof) } },
+                        label = { Text(prof.title) }
+                    )
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
             ToggleRow(
                 title = "Голосовые команды",
-                subtitle = "«Новый абзац», «новая строка», «следующий пункт»",
+                subtitle = "«Новый абзац», «новая строка», «следующий пункт», «отменить последнее»",
                 checked = settings.voiceCommandsEnabled,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(voiceCommandsEnabled = v) } }
             )
@@ -188,6 +214,18 @@ fun SettingsScreen(
                 subtitle = "Очищает «эээ», «ммм», лишние «ну,», «типа,», «короче,»",
                 checked = settings.removeFillerWords,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(removeFillerWords = v) } }
+            )
+            ToggleRow(
+                title = "Оформлять числа, суммы и даты",
+                subtitle = "«Двадцать пять тысяч рублей» → 25 000 ₽, «пятнадцатого мая» → 15 мая",
+                checked = settings.formatNumbersAndDates,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(formatNumbersAndDates = v) } }
+            )
+            ToggleRow(
+                title = "Исправлять оговорки и списки",
+                subtitle = "«В пятницу, нет, лучше в субботу» → «в субботу», «во-первых… во-вторых…» → список",
+                checked = settings.smartSelfCorrection,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(smartSelfCorrection = v) } }
             )
             ToggleRow(
                 title = "Не ставить точку в конце фразы",
@@ -202,7 +240,7 @@ fun SettingsScreen(
                 onCheckedChange = { v -> onUpdateSettings { it.copy(appendTrailingSpace = v) } }
             )
 
-            val sampleRaw = "Эээ, привет, новый абзац следующий пункт проверить гитеа."
+            val sampleRaw = "Эээ, давай в пятницу, нет, лучше пятнадцатого мая, бюджет двадцать пять тысяч рублей."
             val sampleOut = TextProcessor.process(sampleRaw, settings).trim()
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -222,6 +260,60 @@ fun SettingsScreen(
                         text = "Результат:\n$sampleOut",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+            OutlinedButton(
+                onClick = { showLocalAiConfig = !showLocalAiConfig },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (showLocalAiConfig) "Скрыть настройки локального ИИ-редактора"
+                    else "Локальный ИИ-редактор (опционально, 127.0.0.1)"
+                )
+            }
+
+            if (showLocalAiConfig) {
+                ToggleRow(
+                    title = "Включить локальный ИИ-редактор",
+                    subtitle = "Только локальный адрес (127.0.0.1 / Termux Ollama / llama.cpp) — без облака",
+                    checked = settings.localAi.enabled,
+                    onCheckedChange = { v ->
+                        onUpdateSettings { it.copy(localAi = it.localAi.copy(enabled = v)) }
+                    }
+                )
+                OutlinedTextField(
+                    value = settings.localAi.endpointUrl,
+                    onValueChange = { url ->
+                        onUpdateSettings { it.copy(localAi = it.localAi.copy(endpointUrl = url)) }
+                    },
+                    label = { Text("Локальный API (127.0.0.1)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = settings.localAi.model,
+                    onValueChange = { model ->
+                        onUpdateSettings { it.copy(localAi = it.localAi.copy(model = model)) }
+                    },
+                    label = { Text("Имя модели (напр. qwen2.5:3b)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = onTestLocalAi,
+                    enabled = !isTestingLocalAi
+                ) {
+                    Text(if (isTestingLocalAi) "Проверка…" else "Проверить локальный ИИ")
+                }
+                if (!localAiTestStatus.isNullOrBlank()) {
+                    Text(
+                        text = localAiTestStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (localAiTestOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                     )
                 }
             }

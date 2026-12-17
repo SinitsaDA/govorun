@@ -31,9 +31,22 @@ private struct TinyASRWord: Decodable {
     let join: Bool?
 }
 
+private struct TinyASREvent: Decodable {
+    let type: String
+    let words: [TinyASRWord]?
+    let open: [TinyASRWord]?
+    let tail: [TinyASRWord]?
+    let lang: String?
+}
+
 final class TinyASREngine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ru.sinitsada.Govorun.asr", qos: .userInitiated)
     private var models: OpaquePointer?
+    private var liveSession: OpaquePointer?
+    private var liveCommitted: [TinyASRWord] = []
+    private var livePartial: [TinyASRWord] = []
+    private var liveStartedAt: CFAbsoluteTime = 0
+    private var liveLangs: String = ""
     private(set) var availableLanguages: [String] = []
     private(set) var performanceCores: UInt32 = 1
     private(set) var loadedModelID: String = "en-ru-uk"
@@ -43,6 +56,10 @@ final class TinyASREngine: @unchecked Sendable {
     }
 
     deinit {
+        if let s = liveSession {
+            tinyasr_session_free(s)
+            liveSession = nil
+        }
         if let m = models {
             tinyasr_free(m)
             models = nil
@@ -166,7 +183,153 @@ final class TinyASREngine: @unchecked Sendable {
         throw TinyASRError.modelsNotFound(candidates.map(\.path))
     }
 
-    func transcribe(samples: [Float], languages: String, beamWidth: UInt32 = 4) async throws -> TranscriptionResult {
+    private static func joinWords(_ words: [TinyASRWord]) -> String {
+        var output = ""
+        for w in words {
+            if !output.isEmpty && w.join != true {
+                output.append(" ")
+            }
+            output.append(w.text)
+        }
+        return output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func applySessionEvents(jsonPtr: UnsafePointer<CChar>?) {
+        guard let jsonPtr else { return }
+        let jsonStr = String(cString: jsonPtr)
+        guard let data = jsonStr.data(using: .utf8),
+              let events = try? JSONDecoder().decode([TinyASREvent].self, from: data) else {
+            return
+        }
+        for ev in events {
+            switch ev.type {
+            case "commit":
+                if let words = ev.words {
+                    liveCommitted.append(contentsOf: words)
+                }
+            case "replace":
+                if let words = ev.words {
+                    liveCommitted = words
+                }
+            case "partial":
+                var combined: [TinyASRWord] = []
+                if let open = ev.open { combined.append(contentsOf: open) }
+                if let tail = ev.tail { combined.append(contentsOf: tail) }
+                livePartial = combined
+            default:
+                break
+            }
+        }
+    }
+
+    private func currentLiveText() -> String {
+        var combined = liveCommitted
+        combined.append(contentsOf: livePartial)
+        return Self.joinWords(combined)
+    }
+
+    func startLiveSession(languages: String, beamWidth: UInt32 = 4) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async { [weak self] in
+                guard let self, let models = self.models else {
+                    continuation.resume(throwing: TinyASRError.engineNotLoaded)
+                    return
+                }
+                if let old = self.liveSession {
+                    tinyasr_session_free(old)
+                    self.liveSession = nil
+                }
+                self.liveCommitted.removeAll(keepingCapacity: true)
+                self.livePartial.removeAll(keepingCapacity: true)
+                self.liveStartedAt = CFAbsoluteTimeGetCurrent()
+                self.liveLangs = languages
+
+                let session: OpaquePointer? = languages.withCString { langsCStr in
+                    tinyasr_session_new(models, langsCStr, nil, nil, beamWidth, 0)
+                }
+                guard let session else {
+                    continuation.resume(throwing: TinyASRError.engineNotLoaded)
+                    return
+                }
+                self.liveSession = session
+                continuation.resume()
+            }
+        }
+    }
+
+    func pushLiveChunk(_ samples: [Float]) async -> String {
+        guard !samples.isEmpty else { return "" }
+        return await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self, let session = self.liveSession else {
+                    continuation.resume(returning: "")
+                    return
+                }
+                let ptr: UnsafePointer<CChar>? = samples.withUnsafeBufferPointer { buf in
+                    tinyasr_session_push(session, buf.baseAddress, buf.count)
+                }
+                self.applySessionEvents(jsonPtr: ptr)
+                continuation.resume(returning: self.currentLiveText())
+            }
+        }
+    }
+
+    func finishLiveSession(tailSamples: [Float]) async throws -> TranscriptionResult {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self, let session = self.liveSession else {
+                    continuation.resume(throwing: TinyASRError.engineNotLoaded)
+                    return
+                }
+                let finishStart = CFAbsoluteTimeGetCurrent()
+                if !tailSamples.isEmpty {
+                    let pushPtr: UnsafePointer<CChar>? = tailSamples.withUnsafeBufferPointer { buf in
+                        tinyasr_session_push(session, buf.baseAddress, buf.count)
+                    }
+                    self.applySessionEvents(jsonPtr: pushPtr)
+                }
+                let finPtr = tinyasr_session_finish(session)
+                self.applySessionEvents(jsonPtr: finPtr)
+
+                var detectedLang = self.liveLangs
+                if let langPtr = tinyasr_session_lang(session) {
+                    detectedLang = String(cString: langPtr)
+                }
+
+                let text = Self.joinWords(self.liveCommitted)
+                tinyasr_session_free(session)
+                self.liveSession = nil
+                self.liveCommitted.removeAll(keepingCapacity: false)
+                self.livePartial.removeAll(keepingCapacity: false)
+
+                let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - finishStart) * 1000.0)
+                continuation.resume(returning: TranscriptionResult(
+                    text: text,
+                    detectedLanguage: detectedLang,
+                    elapsedMs: elapsedMs
+                ))
+            }
+        }
+    }
+
+    func cancelLiveSession() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let s = self.liveSession {
+                tinyasr_session_free(s)
+                self.liveSession = nil
+            }
+            self.liveCommitted.removeAll(keepingCapacity: false)
+            self.livePartial.removeAll(keepingCapacity: false)
+        }
+    }
+
+    func transcribe(
+        samples: [Float],
+        languages: String,
+        beamWidth: UInt32 = 4,
+        onProgress: (@Sendable (Float) -> Void)? = nil
+    ) async throws -> TranscriptionResult {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [weak self] in
                 guard let self, let models = self.models else {
@@ -201,23 +364,22 @@ final class TinyASREngine: @unchecked Sendable {
                        let piece = try? decoder.decode([TinyASRWord].self, from: data) {
                         allWords.append(contentsOf: piece)
                     }
+                    if let onProgress {
+                        let p = tinyasr_file_progress(fileHandle)
+                        if p >= 0 {
+                            onProgress(min(1.0, max(0.0, p)))
+                        }
+                    }
                 }
+                onProgress?(1.0)
 
                 var detectedLang = languages
                 if let langPtr = tinyasr_file_lang(fileHandle) {
                     detectedLang = String(cString: langPtr)
                 }
 
-                var output = ""
-                for w in allWords {
-                    if !output.isEmpty && w.join != true {
-                        output.append(" ")
-                    }
-                    output.append(w.text)
-                }
-
+                let cleaned = Self.joinWords(allWords)
                 let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0)
-                let cleaned = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 continuation.resume(returning: TranscriptionResult(
                     text: cleaned,
                     detectedLanguage: detectedLang,

@@ -2,6 +2,7 @@
 
 mod app;
 mod audio;
+mod audio_file;
 mod autostart;
 mod clipboard;
 mod diag;
