@@ -1,17 +1,14 @@
 # История изменений
 
-## 2026-12-17 (macOS — обновление движка tinyasr до ABI v9 и исправление менеджера моделей)
-- Обновлён встроенный движок `dkaraush/tinyasr` с коммита `074a327` (ABI v7) до `fe093cb` (ABI v9):
-  - добавлена поддержка новой архитектуры моделей **Zapformer** (`arch=1`, 2-слойный декодер `dec_conv2_k`) и всех **38 языковых моделей** каталога (включая `be`, `bg-sr-hr-bs-sl-mk`, `el`, `fa`, `he`, `ja`, `ka-hy`, `kk-ky`, `ko`, `ku`, `lt-lv`, `nl-sv-no-da-is-af`, `ro-sq`, `th-lo`, `tt-ba`, `vi`, `yue` и др.);
-  - обновлены заголовок `Sources/CTinyASR/include/tinyasr.h`, статическая библиотека `libtinyasr.a` и пересобран `/Applications/Govorun.app`.
-- Исправлено скачивание и обновление моделей в `Sources/Govorun/Services/ModelManager.swift`:
-  - побайтовый цикл `URLSession.shared.bytes` на `@MainActor` заменён на потоковую загрузку через `URLSessionDownloadDelegate` (`SafeDownloadDelegate`) с проверкой редиректов по белому списку HTTPS-хостов GitHub и лимита размера — скачивание моделей ускорено с минут/зависаний до ~3–5 секунд без блокировки интерфейса;
-  - исправлена синхронизация SHA встроенных в бандл моделей (`en-ru-uk` и `silero_vad.onnx`) в `syncBundledDefaults()`;
-  - добавлены понятные описания для всех 38 моделей и более 75 языковых кодов/диалектов (`AppSettings.swift`);
-  - уточнены статусы и сообщения об обновлении движка vs моделей (`ModelManager.swift`, `MenuBarController.swift`).
-- Улучшены скрипты обновления и сборки (`scripts/fetch-and-build-tinyasr.sh`, `scripts/update-and-rebuild.sh`, `scripts/build-app.sh`) и интерфейс обновления в `SettingsView.swift`:
-  - закреплён актуальный коммит `fe093cb` в `fetch-and-build-tinyasr.sh`, исправлена работа со `sparse-checkout --no-cone`, проверка актуальности коммита/SHA в существующем `vendor/tinyasr` и принудительная перелинковка `Govorun` при обновлении `libtinyasr.a`;
-  - в Настройки → Модели добавлена кнопка прямого запуска обновления и пересборки в Терминале («Обновить и пересобрать»).
+## 2026-12-17 (macOS v1.1.2, Windows v1.1.2, Android v1.4.1 — обновление движка tinyasr до ABI v9 и менеджера моделей)
+- Обновлён встроенный движок `dkaraush/tinyasr` с коммита `074a327` (ABI v7) до `fe093cb` (ABI v9) на всех трёх платформах (**macOS**, **Windows**, **Android**):
+  - добавлена поддержка новой архитектуры моделей **Zapformer** (`arch=1`, 2-слойный декодер `dec_conv2_k`) и всех **38 языковых моделей** каталога (75+ языков и диалектов, включая `be`, `bg-sr-hr-bs-sl-mk`, `el`, `fa`, `he`, `ja`, `ka-hy`, `kk-ky`, `ko`, `ku`, `lt-lv`, `nl-sv-no-da-is-af`, `ro-sq`, `th-lo`, `tt-ba`, `vi`, `yue` и др.);
+  - в `android/tinyasr-jni/src/lib.rs` добавлена обработка нового события `Event::Replace`;
+  - обновлены закреплённый коммит и `--no-cone` для `sparse-checkout` в `scripts/fetch-and-build-tinyasr.sh`, `scripts/prepare-android-assets.sh` и `.github/workflows/release-windows.yml`.
+- Исправлено скачивание и обновление моделей:
+  - на macOS (`Sources/Govorun/Services/ModelManager.swift`) побайтовый цикл `URLSession.shared.bytes` на `@MainActor` заменён на потоковую загрузку через `URLSessionDownloadDelegate` (`SafeDownloadDelegate`) с проверкой редиректов по белому списку HTTPS-хостов GitHub и лимита размера — загрузка ускорена до ~3–5 секунд без блокировки интерфейса;
+  - на всех платформах исправлена синхронизация SHA встроенных моделей (`en-ru-uk` и `silero_vad.onnx`), добавлены описания всех 38 моделей и 75+ языков/диалектов, разделены статусы обновления моделей и коммита движка.
+- На macOS улучшены скрипты сборки (`scripts/update-and-rebuild.sh`, `scripts/build-app.sh`) с принудительной перелинковкой при обновлении `libtinyasr.a` и кнопкой прямого запуска «Обновить и пересобрать» в Терминале из окна **Настройки → Модели**; пересобран `Govorun-1.1.2-arm64.dmg`.
 
 ## 2026-12-17 (Windows v1.1.1 — исправление горячих клавиш, вставки и диагностики)
 - Переработан глобальный перехват клавиш (`WH_KEYBOARD_LL` в `windows/src/hotkey.rs`):

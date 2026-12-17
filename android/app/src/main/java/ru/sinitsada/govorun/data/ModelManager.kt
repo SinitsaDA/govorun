@@ -73,10 +73,11 @@ data class ModelsUiState(
             return localSha.isNotEmpty() && remote.sha != localSha
         }
 
+    val hasModelOrVadUpdate: Boolean
+        get() = hasVadUpdate || installedModels.keys.any { hasUpdate(it) }
+
     val hasAnyUpdate: Boolean
-        get() = engineStatus?.hasEngineUpdate == true ||
-            hasVadUpdate ||
-            installedModels.keys.any { hasUpdate(it) }
+        get() = engineStatus?.hasEngineUpdate == true || hasModelOrVadUpdate
 }
 
 class ModelManager(private val context: Context) {
@@ -245,10 +246,11 @@ class ModelManager(private val context: Context) {
                 isChecking = false,
                 lastCheckedAtMs = System.currentTimeMillis()
             )
-            val banner = if (next.hasAnyUpdate) {
-                "Найдены обновления в dkaraush/tinyasr!"
-            } else {
-                "Модели актуальны (${parsedModels.size} доступно в каталоге)."
+            val banner = when {
+                next.hasModelOrVadUpdate -> "Найдены обновления моделей в dkaraush/tinyasr!"
+                next.engineStatus?.hasEngineUpdate == true ->
+                    "Вышел новый коммит движка dkaraush/tinyasr (${next.engineStatus.latestCommit.take(7)}). Обновите APK в GitHub Releases."
+                else -> "Установлены актуальные движок и модели (${parsedModels.size} доступно в каталоге)."
             }
             _state.value = next.copy(infoBanner = banner)
             saveManifest()
@@ -490,11 +492,14 @@ class ModelManager(private val context: Context) {
     private fun scanInstalledFiles(buildInfo: TinyAsrBuildInfo? = _state.value.buildInfo) {
         val map = _state.value.installedModels.toMutableMap()
         val files = modelsDir.listFiles().orEmpty()
+        val existingIds = mutableSetOf<String>()
         for (f in files) {
             if (!f.isFile || !f.name.endsWith(".tzf")) continue
             val id = f.name.removeSuffix(".tzf")
             if (!ModelSecurity.isValidModelId(id)) continue
-            if (!map.containsKey(id)) {
+            existingIds += id
+            val prev = map[id]
+            if (prev == null) {
                 map[id] = InstalledModelInfo(
                     id = id,
                     unpackedName = f.name,
@@ -502,8 +507,11 @@ class ModelManager(private val context: Context) {
                     updatedAtMs = f.lastModified(),
                     isBundled = id == "en-ru-uk"
                 )
+            } else if (id == "en-ru-uk" && prev.isBundled && buildInfo?.bundledModelSha != null && prev.sha != buildInfo.bundledModelSha) {
+                map[id] = prev.copy(sha = buildInfo.bundledModelSha)
             }
         }
+        map.keys.retainAll(existingIds)
         _state.value = _state.value.copy(installedModels = map)
     }
 }

@@ -9,7 +9,7 @@ ANDROID_ASSETS_DIR="$ROOT_DIR/android/app/src/main/assets"
 ANDROID_MODELS_DIR="$ANDROID_ASSETS_DIR/models"
 
 # Pinned verified commit and model SHA-256 checksums for reproducible builds
-TINYASR_COMMIT="${TINYASR_COMMIT:-074a32767c4e9a1088355399156372b38ee09354}"
+TINYASR_COMMIT="${TINYASR_COMMIT:-fe093cb214523821999dc66caca0a5ba0d87c07e}"
 MODEL_EN_RU_UK_SHA256="${MODEL_EN_RU_UK_SHA256:-5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53}"
 MODEL_VAD_SHA256="${MODEL_VAD_SHA256:-4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13}"
 
@@ -40,7 +40,23 @@ git_blob_sha1() {
 if [ ! -d "$TINYASR_DIR/.git" ]; then
     echo "==> Cloning dkaraush/tinyasr (${TINYASR_COMMIT:0:7})..."
     git clone --depth 1 --filter=blob:none --sparse https://github.com/dkaraush/tinyasr.git "$TINYASR_DIR"
-    (cd "$TINYASR_DIR" && git fetch --depth 1 origin "$TINYASR_COMMIT" && git checkout --detach "$TINYASR_COMMIT" && git sparse-checkout set src include)
+    (
+        cd "$TINYASR_DIR"
+        git sparse-checkout set --no-cone '/*' '!/*/' '/include/' '/src/'
+        git fetch --depth 1 origin "$TINYASR_COMMIT"
+        git checkout --detach "$TINYASR_COMMIT"
+    )
+else
+    CURRENT_COMMIT="$(git -C "$TINYASR_DIR" rev-parse HEAD 2>/dev/null || echo "")"
+    if [ "$CURRENT_COMMIT" != "$TINYASR_COMMIT" ]; then
+        echo "==> Updating dkaraush/tinyasr to ${TINYASR_COMMIT:0:7}..."
+        (
+            cd "$TINYASR_DIR"
+            git sparse-checkout set --no-cone '/*' '!/*/' '/include/' '/src/'
+            git fetch --depth 1 origin "$TINYASR_COMMIT"
+            git checkout --detach "$TINYASR_COMMIT"
+        )
+    fi
 fi
 
 if [ ! -f "$MODELS_DIR/en-ru-uk.tzf.gz" ]; then

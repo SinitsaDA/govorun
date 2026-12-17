@@ -39,18 +39,50 @@ impl RemoteTinyAsrModel {
 
     pub fn human_description(&self) -> &str {
         match self.id.as_str() {
-            "en-ru-uk" => "Русский, English, Українська",
+            "am" => "Амхарский (አማርኛ)",
+            "ar" => "Арабский (العربية, 12 диалектов)",
+            "be" => "Белорусский (Беларуская)",
+            "bg-sr-hr-bs-sl-mk" => {
+                "Български, Српски, Hrvatski, Bosanski, Slovenščina, Македонски"
+            }
+            "bn" => "Бенгальский (বাংলা)",
+            "el" => "Греческий (Ελληνικά)",
             "en-es-it-pt" => "English, Español, Italiano, Português",
-            "fr-de" => "Français, Deutsch",
-            "pl-cs-sk" => "Polski, Čeština, Slovenčina",
-            "tr-az" => "Türkçe, Azərbaycanca",
-            "zh" => "Китайский (中文)",
-            "ar" => "Арабский (العربية)",
             "en-fa" => "English, Персидский (فارسی)",
-            "en-km" => "English, Кхмерский",
+            "en-km" => "English, Кхмерский (ខ្មែរ)",
+            "en-ru-uk" => "Русский, English, Українська",
+            "fa" => "Персидский (فارسی)",
+            "fr-de" => "Français, Deutsch",
+            "gu-bn-pa-si-or-as" => {
+                "Гуджарати, Бенгальский, Пенджаби, Сингальский, Ория, Ассамский"
+            }
+            "he" => "Иврит (עברית)",
             "hi-mr-ur" => "Хинди, Маратхи, Урду",
+            "hu-fi-et" => "Magyar, Suomi, Eesti",
             "id-ms" => "Индонезийский, Малайский",
-            "uz" => "Узбекский (латиница и кириллица)",
+            "ja" => "Японский (日本語: кандзи, хирагана, катакана)",
+            "ka-hy" => "Грузинский (ქართული), Армянский (Հայերեն)",
+            "kk-ky" => "Казахский (Қазақша), Киргизский (Кыргызча)",
+            "ko" => "Корейский (한국어)",
+            "ku" => "Курдский (Курманджи, Сорани)",
+            "lt-lv" => "Lietuvių, Latviešu",
+            "mn" => "Монгольский (Монгол)",
+            "my" => "Бирманский (မြန်မာ)",
+            "nl-sv-no-da-is-af" => {
+                "Nederlands, Svenska, Norsk, Dansk, Íslenska, Afrikaans"
+            }
+            "pl-cs-sk" => "Polski, Čeština, Slovenčina",
+            "ro-sq" => "Română, Shqip",
+            "ta-te-kn-ml" => "Тамильский, Телугу, Каннада, Малаялам",
+            "tg" => "Таджикский (Тоҷикӣ)",
+            "th-lo" => "Тайский (ไทย), Лаосский (ລາວ)",
+            "tk" => "Туркменский (Türkmençe)",
+            "tr-az" => "Türkçe, Azərbaycanca",
+            "tt-ba" => "Татарский (Татарча), Башкирский (Башҡортса)",
+            "uz" => "Узбекский (латиница и кириллица), English",
+            "vi" => "Вьетнамский (Tiếng Việt)",
+            "yue" => "Кантонский (粵語)",
+            "zh" => "Китайский (中文: упрощённый и традиционный)",
             _ => &self.id,
         }
     }
@@ -279,52 +311,89 @@ impl ModelManager {
     }
 
     pub fn sync_bundled_defaults(&mut self) {
-        if !self.installed_models.contains_key("en-ru-uk")
-            && self.resolve_model_file("en-ru-uk").is_some()
-        {
-            let user_copy = self.models_dir.join("en-ru-uk.tzf").exists();
-            self.installed_models.insert(
-                "en-ru-uk".into(),
-                InstalledModelInfo {
-                    id: "en-ru-uk".into(),
-                    unpacked_name: "en-ru-uk.tzf".into(),
-                    sha: self
-                        .build_info
-                        .as_ref()
-                        .and_then(|b| b.bundled_model_sha.clone()),
-                    updated_at: Utc::now(),
-                    is_bundled_only: !user_copy,
-                },
-            );
+        let mut changed = false;
+
+        // Prune manifest entries for downloaded models whose files no longer exist
+        let missing_ids: Vec<String> = self
+            .installed_models
+            .iter()
+            .filter(|(_, info)| {
+                !info.is_bundled_only && !self.models_dir.join(&info.unpacked_name).is_file()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in missing_ids {
+            self.installed_models.remove(&id);
+            changed = true;
         }
-        if self.installed_vad_sha.is_none() {
-            self.installed_vad_sha = self
+
+        let user_default = self.models_dir.join("en-ru-uk.tzf").is_file();
+        if !user_default && self.resolve_model_file("en-ru-uk").is_some() {
+            let bundled_sha = self
+                .build_info
+                .as_ref()
+                .and_then(|b| b.bundled_model_sha.clone());
+            let needs_update = match self.installed_models.get("en-ru-uk") {
+                None => true,
+                Some(prev) => prev.is_bundled_only && prev.sha != bundled_sha,
+            };
+            if needs_update {
+                self.installed_models.insert(
+                    "en-ru-uk".into(),
+                    InstalledModelInfo {
+                        id: "en-ru-uk".into(),
+                        unpacked_name: "en-ru-uk.tzf".into(),
+                        sha: bundled_sha,
+                        updated_at: Utc::now(),
+                        is_bundled_only: true,
+                    },
+                );
+                changed = true;
+            }
+        }
+
+        if !self.models_dir.join("silero_vad.onnx").is_file() {
+            let bundled_vad = self
                 .build_info
                 .as_ref()
                 .and_then(|b| b.bundled_vad_sha.clone());
+            if bundled_vad.is_some() && self.installed_vad_sha != bundled_vad {
+                self.installed_vad_sha = bundled_vad;
+                changed = true;
+            }
         }
+
         if let Ok(entries) = fs::read_dir(&self.models_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|e| e.to_str()) == Some("tzf") {
                     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        if Self::is_valid_model_id(stem)
-                            && !self.installed_models.contains_key(stem)
-                        {
-                            self.installed_models.insert(
-                                stem.to_string(),
-                                InstalledModelInfo {
-                                    id: stem.to_string(),
-                                    unpacked_name: format!("{stem}.tzf"),
-                                    sha: None,
-                                    updated_at: Utc::now(),
-                                    is_bundled_only: false,
-                                },
-                            );
+                        if Self::is_valid_model_id(stem) {
+                            let needs_insert = match self.installed_models.get(stem) {
+                                None => true,
+                                Some(prev) => prev.is_bundled_only,
+                            };
+                            if needs_insert {
+                                self.installed_models.insert(
+                                    stem.to_string(),
+                                    InstalledModelInfo {
+                                        id: stem.to_string(),
+                                        unpacked_name: format!("{stem}.tzf"),
+                                        sha: None,
+                                        updated_at: Utc::now(),
+                                        is_bundled_only: false,
+                                    },
+                                );
+                                changed = true;
+                            }
                         }
                     }
                 }
             }
+        }
+
+        if changed {
+            self.save_manifest();
         }
     }
 
@@ -385,6 +454,15 @@ impl ModelManager {
         !local_sha.is_empty() && !remote.sha.eq_ignore_ascii_case(local_sha)
     }
 
+    pub fn has_model_or_vad_update(&self) -> bool {
+        if self.has_vad_update() {
+            return true;
+        }
+        self.installed_models
+            .keys()
+            .any(|id| self.has_update_for(id))
+    }
+
     pub fn has_any_update(&self) -> bool {
         if self
             .engine_status
@@ -393,12 +471,7 @@ impl ModelManager {
         {
             return true;
         }
-        if self.has_vad_update() {
-            return true;
-        }
-        self.installed_models
-            .keys()
-            .any(|id| self.has_update_for(id))
+        self.has_model_or_vad_update()
     }
 
     pub fn should_auto_check(&self) -> bool {

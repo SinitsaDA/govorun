@@ -54,7 +54,7 @@
 git clone https://github.com/SinitsaDA/govorun.git
 cd govorun
 bash scripts/build-app.sh   # собирает dist/Govorun.app
-bash scripts/build-dmg.sh   # упаковывает dist/Govorun-1.1.0-arm64.dmg
+bash scripts/build-dmg.sh   # упаковывает dist/Govorun-*-arm64.dmg
 ```
 
 Установка собранного приложения:

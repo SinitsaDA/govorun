@@ -25,6 +25,10 @@ impl SessionHandle {
                     self.committed.extend(words);
                     self.partial.clear();
                 }
+                Event::Replace(words) => {
+                    self.committed = words;
+                    self.partial.clear();
+                }
                 Event::Partial { open, tail } => {
                     self.partial.clear();
                     self.partial.extend(open);

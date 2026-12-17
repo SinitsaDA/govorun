@@ -1697,12 +1697,24 @@ fn spawn_core_worker(
                                 Ok(outcome) => {
                                     let count = outcome.remote_models.len();
                                     st.model_manager.apply_check_outcome(outcome);
-                                    if st.model_manager.has_any_update() {
-                                        st.model_banner =
-                                            Some("Найдены обновления в dkaraush/tinyasr!".into());
+                                    if st.model_manager.has_model_or_vad_update() {
+                                        st.model_banner = Some(
+                                            "Найдены обновления моделей в dkaraush/tinyasr!".into(),
+                                        );
+                                    } else if let Some(eng) = st
+                                        .model_manager
+                                        .engine_status
+                                        .as_ref()
+                                        .filter(|e| e.has_engine_update())
+                                    {
+                                        let short: String =
+                                            eng.latest_commit.chars().take(7).collect();
+                                        st.model_banner = Some(format!(
+                                            "Вышел новый коммит движка dkaraush/tinyasr ({short}). Скачайте обновление в GitHub Releases."
+                                        ));
                                     } else {
                                         st.model_banner = Some(format!(
-                                            "Установлены актуальные модели ({count} в каталоге)."
+                                            "Установлены актуальные движок и модели ({count} в каталоге)."
                                         ));
                                     }
                                 }

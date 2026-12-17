@@ -186,7 +186,7 @@ fun ModelsScreen(
 
         if (uiState.remoteModels.isEmpty() && !uiState.isChecking) {
             Text(
-                text = "Нажмите «Проверить», чтобы увидеть все 12+ языковых пакетов из dkaraush/tinyasr.",
+                text = "Нажмите «Проверить», чтобы увидеть все 38 языковых пакетов из dkaraush/tinyasr.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp)
