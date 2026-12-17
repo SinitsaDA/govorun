@@ -459,7 +459,7 @@ mod imp {
     /// Sends Ctrl+Z to the active window (used by standalone voice command "отменить последнее").
     pub fn send_ctrl_z() -> bool {
         let fg = inspect_foreground();
-        if fg.is_self_process || fg.is_elevated_blocked {
+        if fg.is_self_window || fg.is_elevated_blocked {
             return false;
         }
         let mut inputs: Vec<INPUT> = Vec::with_capacity(4);
