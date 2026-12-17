@@ -143,7 +143,7 @@ class GovorunAccessibilityService :
     private var windowManager: WindowManager? = null
     private var overlayContainer: FrameLayout? = null
     private var overlayView: ComposeView? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
 
     private val mode = MutableStateFlow(OverlayMode.HIDDEN)
     private val previewText = MutableStateFlow("")
@@ -284,14 +284,14 @@ class GovorunAccessibilityService :
         private var startWinY = 0
         private var movedBeyondSlop = false
 
-        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
             return mode.value == OverlayMode.BUTTON
         }
 
-        override fun onTouchEvent(ev: MotionEvent): Boolean {
-            if (mode.value != OverlayMode.BUTTON) return false
+        override fun onTouchEvent(ev: MotionEvent?): Boolean {
+            if (ev == null || mode.value != OverlayMode.BUTTON) return false
             val wm = windowManager ?: return false
-            val params = layoutParams ?: return false
+            val params = overlayParams ?: return false
 
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -391,7 +391,7 @@ class GovorunAccessibilityService :
             )
         }
 
-        layoutParams = params
+        overlayParams = params
         overlayView = composeView
         overlayContainer = container
         runCatching { wm.addView(container, params) }
@@ -401,7 +401,7 @@ class GovorunAccessibilityService :
         val container = overlayContainer ?: return
         overlayContainer = null
         overlayView = null
-        layoutParams = null
+        overlayParams = null
         runCatching { windowManager?.removeView(container) }
     }
 
@@ -474,7 +474,7 @@ class GovorunAccessibilityService :
     private fun updateWindowLayout(expanded: Boolean) {
         val wm = windowManager ?: return
         val container = overlayContainer ?: return
-        val params = layoutParams ?: return
+        val params = overlayParams ?: return
 
         if (mode.value == OverlayMode.HIDDEN) {
             if (container.visibility != android.view.View.GONE) {
