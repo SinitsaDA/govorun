@@ -566,6 +566,12 @@ pub struct StoredSettings {
     pub hud_position: HudPosition,
     #[serde(default)]
     pub hud_animation: HudAnimationStyle,
+    #[serde(default)]
+    pub floating_button_enabled: bool,
+    #[serde(default)]
+    pub floating_button_x: Option<i32>,
+    #[serde(default)]
+    pub floating_button_y: Option<i32>,
     #[serde(default = "default_true")]
     pub append_trailing_space: bool,
     #[serde(default = "default_beam_width")]
@@ -588,6 +594,9 @@ impl Default for StoredSettings {
             copy_only: false,
             hud_position: HudPosition::default(),
             hud_animation: HudAnimationStyle::default(),
+            floating_button_enabled: false,
+            floating_button_x: None,
+            floating_button_y: None,
             append_trailing_space: true,
             beam_width: default_beam_width(),
             replacements: default_replacements(),

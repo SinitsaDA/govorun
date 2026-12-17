@@ -6,6 +6,7 @@ mod autostart;
 mod clipboard;
 mod diag;
 mod engine;
+mod floating_button;
 mod hotkey;
 mod hud;
 mod model_manager;

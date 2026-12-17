@@ -224,6 +224,9 @@ struct StoredSettings: Codable, Equatable {
     var showHUD: Bool = true
     var hudPosition: HUDPosition = .notch
     var hudAnimation: HUDAnimationStyle = .flow
+    var floatingButtonEnabled: Bool = false
+    var floatingButtonX: Double? = nil
+    var floatingButtonY: Double? = nil
     var showHistoryInMenuBar: Bool = false
     var appendTrailingSpace: Bool = true
     var beamWidth: Int = 4
@@ -237,7 +240,7 @@ struct StoredSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case hotkey, triggerMode, activeModelID, languageCode, language, autoCheckUpdates
         case preferredMicUID, avoidBluetoothMic, muteOtherAudio, playSounds
-        case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, showHistoryInMenuBar, appendTrailingSpace, beamWidth, replacements
+        case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, floatingButtonEnabled, floatingButtonX, floatingButtonY, showHistoryInMenuBar, appendTrailingSpace, beamWidth, replacements
     }
 
     init() {}
@@ -269,6 +272,9 @@ struct StoredSettings: Codable, Equatable {
             hudPosition = showHUD ? d.hudPosition : .off
         }
         hudAnimation = try c.decodeIfPresent(HUDAnimationStyle.self, forKey: .hudAnimation) ?? d.hudAnimation
+        floatingButtonEnabled = try c.decodeIfPresent(Bool.self, forKey: .floatingButtonEnabled) ?? d.floatingButtonEnabled
+        floatingButtonX = try c.decodeIfPresent(Double.self, forKey: .floatingButtonX)
+        floatingButtonY = try c.decodeIfPresent(Double.self, forKey: .floatingButtonY)
         showHistoryInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showHistoryInMenuBar) ?? d.showHistoryInMenuBar
         appendTrailingSpace = try c.decodeIfPresent(Bool.self, forKey: .appendTrailingSpace) ?? d.appendTrailingSpace
         beamWidth = try c.decodeIfPresent(Int.self, forKey: .beamWidth) ?? d.beamWidth
@@ -291,6 +297,9 @@ struct StoredSettings: Codable, Equatable {
         try c.encode(hudPosition != .off, forKey: .showHUD)
         try c.encode(hudPosition, forKey: .hudPosition)
         try c.encode(hudAnimation, forKey: .hudAnimation)
+        try c.encode(floatingButtonEnabled, forKey: .floatingButtonEnabled)
+        try c.encodeIfPresent(floatingButtonX, forKey: .floatingButtonX)
+        try c.encodeIfPresent(floatingButtonY, forKey: .floatingButtonY)
         try c.encode(showHistoryInMenuBar, forKey: .showHistoryInMenuBar)
         try c.encode(appendTrailingSpace, forKey: .appendTrailingSpace)
         try c.encode(beamWidth, forKey: .beamWidth)

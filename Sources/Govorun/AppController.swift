@@ -19,6 +19,7 @@ final class AppController: ObservableObject {
     let hotkeyMonitor = HotkeyMonitor()
     let soundPlayer = SoundPlayer()
     let hud = RecordingHUDPanel()
+    let floatingButton = FloatingButtonPanel()
 
     @Published var phase: DictationPhase = .loadingModel
     @Published var hasMicPermission: Bool = PermissionsManager.hasMicrophoneAccess
@@ -63,11 +64,30 @@ final class AppController: ObservableObject {
                 guard let self else { return }
                 self.hotkeyMonitor.configure(spec: newSettings.hotkey, mode: newSettings.triggerMode)
                 self.hud.configure(position: newSettings.hudPosition, style: newSettings.hudAnimation)
+                self.floatingButton.configure(
+                    enabled: newSettings.floatingButtonEnabled,
+                    x: newSettings.floatingButtonX,
+                    y: newSettings.floatingButtonY
+                )
             }
             .store(in: &cancellables)
 
+        floatingButton.onToggleRecording = { [weak self] in
+            self?.toggleRecordingManually()
+        }
+        floatingButton.onPositionChanged = { [weak self] x, y in
+            guard let self else { return }
+            self.settingsStore.settings.floatingButtonX = x
+            self.settingsStore.settings.floatingButtonY = y
+        }
+
         hotkeyMonitor.configure(spec: settingsStore.settings.hotkey, mode: settingsStore.settings.triggerMode)
         hud.configure(position: settingsStore.settings.hudPosition, style: settingsStore.settings.hudAnimation)
+        floatingButton.configure(
+            enabled: settingsStore.settings.floatingButtonEnabled,
+            x: settingsStore.settings.floatingButtonX,
+            y: settingsStore.settings.floatingButtonY
+        )
         hotkeyMonitor.start()
 
         Task {
@@ -86,6 +106,7 @@ final class AppController: ObservableObject {
 
     func loadEngine() async {
         phase = .loadingModel
+        floatingButton.setMode(.busy)
         let modelID = settingsStore.settings.activeModelID
         statusMessage = "Загрузка модели \(modelID)…"
         do {
@@ -93,6 +114,7 @@ final class AppController: ObservableObject {
             let vadURL = modelManager.resolveVADFile()
             try await engine.loadModels(modelID: modelID, asrURL: asrURL, vadURL: vadURL)
             phase = .idle
+            floatingButton.setMode(.idle)
 
             let choices = LanguageChoice.choices(for: engine.availableLanguages)
             availableLanguageChoices = choices
@@ -104,6 +126,7 @@ final class AppController: ObservableObject {
             statusMessage = "Готов (\(modelID): \(langs), \(engine.performanceCores) P-ядер)"
         } catch {
             phase = .modelError(error.localizedDescription)
+            floatingButton.setMode(.busy)
             statusMessage = "Ошибка модели: \(error.localizedDescription)"
         }
     }
@@ -162,6 +185,12 @@ final class AppController: ObservableObject {
             launchAtLoginError = err.localizedDescription
         }
         launchAtLoginEnabled = LaunchAtLoginManager.isEnabled
+    }
+
+    func resetFloatingButtonPosition() {
+        settingsStore.settings.floatingButtonX = nil
+        settingsStore.settings.floatingButtonY = nil
+        floatingButton.resetPosition()
     }
 
     func toggleRecordingManually() {
@@ -271,12 +300,14 @@ final class AppController: ObservableObject {
             ) { [weak self] level in
                 guard let self, self.phase == .recording else { return }
                 self.currentLevel = level
+                self.floatingButton.setMode(.recording(level: level))
                 if self.settingsStore.settings.hudPosition != .off {
                     let dur = Date().timeIntervalSince(self.recordingStartedAt ?? Date())
                     self.hud.showRecording(level: level, durationSec: dur, hotkeyHint: self.settingsStore.settings.hotkey.shortBadge)
                 }
             }
             phase = .recording
+            floatingButton.setMode(.recording(level: 0.15))
             statusMessage = "Запись речи…"
 
             if cfg.hudPosition != .off {
@@ -295,6 +326,7 @@ final class AppController: ObservableObject {
             soundPlayer.restoreOutputMuteIfNeeded()
             if cfg.playSounds { soundPlayer.playError() }
             phase = .idle
+            floatingButton.setMode(.idle)
             hud.showError(error.localizedDescription)
         }
     }
@@ -306,6 +338,7 @@ final class AppController: ObservableObject {
         recorder.stopAndDiscard()
         soundPlayer.restoreOutputMuteIfNeeded()
         phase = .idle
+        floatingButton.setMode(.idle)
         statusMessage = "Готов"
         if settingsStore.settings.playSounds {
             soundPlayer.playCancel()
@@ -326,6 +359,7 @@ final class AppController: ObservableObject {
 
         if durationSec < 0.22 {
             phase = .idle
+            floatingButton.setMode(.idle)
             statusMessage = "Готов"
             hud.hideImmediately()
             return
@@ -336,6 +370,7 @@ final class AppController: ObservableObject {
         }
 
         phase = .transcribing
+        floatingButton.setMode(.transcribing)
         statusMessage = "Распознавание…"
         if cfg.hudPosition != .off {
             hud.showTranscribing()
@@ -357,6 +392,7 @@ final class AppController: ObservableObject {
                 }
 
                 phase = .idle
+                floatingButton.setMode(.idle)
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     statusMessage = "Речь не распознана"
                     hud.hideImmediately()
@@ -384,6 +420,7 @@ final class AppController: ObservableObject {
                 hud.hideImmediately()
             } catch {
                 phase = .idle
+                floatingButton.setMode(.idle)
                 statusMessage = "Ошибка: \(error.localizedDescription)"
                 if settingsStore.settings.playSounds {
                     soundPlayer.playError()

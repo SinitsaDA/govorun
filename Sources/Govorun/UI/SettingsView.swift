@@ -473,6 +473,25 @@ struct SettingsView: View {
                     .padding(8)
                 }
 
+                GroupBox("Плавающая кнопка диктовки") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle(
+                            "Показывать плавающую кнопку микрофона поверх всех окон",
+                            isOn: $store.settings.floatingButtonEnabled
+                        )
+                        Text("Нажмите и отпустите кнопку, чтобы начать диктовку; нажмите ещё раз — чтобы остановить и вставить текст. Кнопку можно перетаскивать мышкой, она не забирает фокус у активного окна.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if store.settings.floatingButtonEnabled {
+                            Button("Сбросить позицию кнопки") {
+                                controller.resetFloatingButtonPosition()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(8)
+                }
+
                 GroupBox("Микрофон и звук") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {

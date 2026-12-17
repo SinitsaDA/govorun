@@ -3,6 +3,9 @@ use crate::autostart;
 use crate::clipboard::{self, InsertOutcome};
 use crate::diag;
 use crate::engine::{LoadedEngineMeta, TinyAsrEngine};
+use crate::floating_button::{
+    FloatingButtonController, FloatingButtonEvent, FloatingButtonMode,
+};
 use crate::hotkey::{self, HotkeyEvent, HotkeyMonitor, PolledKeyState};
 use crate::hud::HudController;
 use crate::model_manager::{CheckUpdatesOutcome, ModelManager, RemoteTinyAsrModel};
@@ -62,6 +65,8 @@ pub enum CoreCommand {
     SetLaunchAtLogin(bool),
     SetCaptureHotkey(bool),
     PreviewHud,
+    FloatingButtonMoved(i32, i32),
+    ResetFloatingButtonPos,
     CheckUpdates,
     DownloadModel {
         model: RemoteTinyAsrModel,
@@ -1055,6 +1060,34 @@ impl GovorunApp {
             }
         });
 
+        ui.add_space(12.0);
+        section_title(ui, "Плавающая кнопка диктовки");
+        card_frame(ui, |ui| {
+            if ui
+                .checkbox(
+                    &mut settings.floating_button_enabled,
+                    "Показывать плавающую кнопку микрофона поверх всех окон",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Нажмите и отпустите кнопку, чтобы начать диктовку; нажмите ещё раз — чтобы остановить и вставить текст.\nКнопку можно перетаскивать мышкой в любое место экрана — она не забирает фокус у активного окна.",
+                )
+                .size(12.0)
+                .color(egui::Color32::from_rgb(145, 155, 175)),
+            );
+            if settings.floating_button_enabled {
+                ui.add_space(8.0);
+                if ui.button("Сбросить позицию кнопки").clicked() {
+                    let _ = self.cmd_tx.send(CoreCommand::ResetFloatingButtonPos);
+                }
+            }
+        });
+
         if changed {
             let _ = self.cmd_tx.send(CoreCommand::ApplySettings(settings));
         }
@@ -1449,6 +1482,28 @@ fn spawn_core_worker(
             let mut recorder = AudioRecorder::new();
             let hud = HudController::new(store.settings.hud_position, store.settings.hud_animation);
 
+            let init_btn_pos = match (
+                store.settings.floating_button_x,
+                store.settings.floating_button_y,
+            ) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            let tx_btn = cmd_tx.clone();
+            let floating_btn = FloatingButtonController::new(
+                store.settings.floating_button_enabled,
+                init_btn_pos,
+                move |ev| match ev {
+                    FloatingButtonEvent::ToggleRecording => {
+                        diag::log("Floating button clicked -> ToggleRecording");
+                        let _ = tx_btn.send(CoreCommand::ToggleRecordingManual);
+                    }
+                    FloatingButtonEvent::Moved(x, y) => {
+                        let _ = tx_btn.send(CoreCommand::FloatingButtonMoved(x, y));
+                    }
+                },
+            );
+
             let tx_hk = cmd_tx.clone();
             let hotkey = HotkeyMonitor::start(
                 store.settings.hotkey.clone(),
@@ -1538,6 +1593,7 @@ fn spawn_core_worker(
             let start_recording = |phase: &mut DictationPhase,
                                    recorder: &mut AudioRecorder,
                                    hud: &HudController,
+                                   floating_btn: &FloatingButtonController,
                                    hotkey: &HotkeyMonitor,
                                    cfg: &StoredSettings,
                                    shared: &Arc<Mutex<SharedUiState>>,
@@ -1550,16 +1606,19 @@ fn spawn_core_worker(
                     sound::play(SoundCue::Start);
                 }
                 let hud_cb = hud.clone();
+                let btn_cb = floating_btn.clone();
                 match recorder.start(
                     &cfg.preferred_mic_name,
                     Arc::new(move |level| {
                         hud_cb.show_recording(level);
+                        btn_cb.set_recording_level(level);
                     }),
                 ) {
                     Ok(()) => {
                         *phase = DictationPhase::Recording;
                         hotkey.set_recording(true);
                         hud.show_recording(0.15);
+                        floating_btn.set_mode(FloatingButtonMode::Recording { level: 0.15 });
                         update_ui(
                             shared,
                             phase,
@@ -1574,6 +1633,7 @@ fn spawn_core_worker(
                             sound::play(SoundCue::Error);
                         }
                         hud.show_error();
+                        floating_btn.set_mode(FloatingButtonMode::Idle);
                         update_ui(
                             shared,
                             phase,
@@ -1589,6 +1649,7 @@ fn spawn_core_worker(
             let finish_recording = |phase: &mut DictationPhase,
                                     recorder: &mut AudioRecorder,
                                     hud: &HudController,
+                                    floating_btn: &FloatingButtonController,
                                     hotkey: &HotkeyMonitor,
                                     cfg: &StoredSettings,
                                     engine: &TinyAsrEngine,
@@ -1606,6 +1667,7 @@ fn spawn_core_worker(
                 if duration_sec < 0.15 {
                     *phase = DictationPhase::Idle;
                     hud.hide();
+                    floating_btn.set_mode(FloatingButtonMode::Idle);
                     diag::log(format!("Recording too short ({duration_sec:.2}s), ignored"));
                     update_ui(
                         shared,
@@ -1629,6 +1691,7 @@ fn spawn_core_worker(
                 }
                 *phase = DictationPhase::Transcribing;
                 hud.show_transcribing();
+                floating_btn.set_mode(FloatingButtonMode::Transcribing);
                 update_ui(
                     shared,
                     phase,
@@ -1661,6 +1724,7 @@ fn spawn_core_worker(
                     CoreCommand::Tray(TrayAction::Quit) => {
                         recorder.stop_and_discard();
                         hud.hide();
+                        floating_btn.set_enabled(false);
                         break;
                     }
                     CoreCommand::Tray(TrayAction::ShowSettings) => {}
@@ -1671,6 +1735,7 @@ fn spawn_core_worker(
                                 &mut phase,
                                 &mut recorder,
                                 &hud,
+                                &floating_btn,
                                 &hotkey,
                                 &store.settings,
                                 &engine,
@@ -1684,6 +1749,7 @@ fn spawn_core_worker(
                                 &mut phase,
                                 &mut recorder,
                                 &hud,
+                                &floating_btn,
                                 &hotkey,
                                 &store.settings,
                                 &shared,
@@ -1708,6 +1774,7 @@ fn spawn_core_worker(
                                         &mut phase,
                                         &mut recorder,
                                         &hud,
+                                        &floating_btn,
                                         &hotkey,
                                         &store.settings,
                                         &shared,
@@ -1722,6 +1789,7 @@ fn spawn_core_worker(
                                         &mut phase,
                                         &mut recorder,
                                         &hud,
+                                        &floating_btn,
                                         &hotkey,
                                         &store.settings,
                                         &shared,
@@ -1733,6 +1801,7 @@ fn spawn_core_worker(
                                         &mut phase,
                                         &mut recorder,
                                         &hud,
+                                        &floating_btn,
                                         &hotkey,
                                         &store.settings,
                                         &engine,
@@ -1752,6 +1821,7 @@ fn spawn_core_worker(
                                     &mut phase,
                                     &mut recorder,
                                     &hud,
+                                    &floating_btn,
                                     &hotkey,
                                     &store.settings,
                                     &engine,
@@ -1767,6 +1837,7 @@ fn spawn_core_worker(
                                 hotkey.set_recording(false);
                                 recorder.stop_and_discard();
                                 hud.hide();
+                                floating_btn.set_mode(FloatingButtonMode::Idle);
                                 if store.settings.play_sounds {
                                     sound::play(SoundCue::Cancel);
                                 }
@@ -1868,6 +1939,7 @@ fn spawn_core_worker(
                             );
                         }
                         hud.configure(store.settings.hud_position, store.settings.hud_animation);
+                        floating_btn.set_enabled(store.settings.floating_button_enabled);
                         if let Ok(mut st) = shared.lock() {
                             st.settings = store.settings.clone();
                         }
@@ -1888,6 +1960,7 @@ fn spawn_core_worker(
                     }
                     CoreCommand::ReloadEngine => {
                         phase = DictationPhase::LoadingModel;
+                        floating_btn.set_mode(FloatingButtonMode::Busy);
                         let model_id = store.settings.active_model_id.clone();
                         update_ui(
                             &shared,
@@ -1928,6 +2001,7 @@ fn spawn_core_worker(
                     CoreCommand::EngineLoaded(res) => match res {
                         Ok(meta) => {
                             phase = DictationPhase::Idle;
+                            floating_btn.set_mode(FloatingButtonMode::Idle);
                             let choices = LanguageChoice::choices(&meta.available_languages);
                             if !choices
                                 .iter()
@@ -1962,6 +2036,7 @@ fn spawn_core_worker(
                         }
                         Err(err) => {
                             phase = DictationPhase::ModelError(err.clone());
+                            floating_btn.set_mode(FloatingButtonMode::Busy);
                             update_ui(
                                 &shared,
                                 &phase,
@@ -1977,6 +2052,7 @@ fn spawn_core_worker(
                         duration_sec,
                     } => {
                         phase = DictationPhase::Idle;
+                        floating_btn.set_mode(FloatingButtonMode::Idle);
                         match result {
                             Ok(tr) => {
                                 let mut text =
@@ -2111,6 +2187,28 @@ fn spawn_core_worker(
                                 hud_bg.hide();
                             });
                         }
+                    }
+                    CoreCommand::FloatingButtonMoved(x, y) => {
+                        store.settings.floating_button_x = Some(x);
+                        store.settings.floating_button_y = Some(y);
+                        if let Err(err) = store.save_settings() {
+                            diag::log(format!("ERROR: {err}"));
+                        }
+                        if let Ok(mut st) = shared.lock() {
+                            st.settings = store.settings.clone();
+                        }
+                    }
+                    CoreCommand::ResetFloatingButtonPos => {
+                        store.settings.floating_button_x = None;
+                        store.settings.floating_button_y = None;
+                        if let Err(err) = store.save_settings() {
+                            diag::log(format!("ERROR: {err}"));
+                        }
+                        floating_btn.set_position(None);
+                        if let Ok(mut st) = shared.lock() {
+                            st.settings = store.settings.clone();
+                        }
+                        egui_ctx.request_repaint();
                     }
                     CoreCommand::CheckUpdates => {
                         let built_commit = {
