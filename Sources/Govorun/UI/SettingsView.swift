@@ -16,6 +16,7 @@ final class SettingsUIState: ObservableObject {
     @Published var newRuleFrom = ""
     @Published var newRuleTo = ""
     @Published var historyQuery = ""
+    @Published var copiedUpdateCommand = false
     let hotkeyRecorderState = HotkeyRecorderState()
 }
 
@@ -564,7 +565,7 @@ struct SettingsView: View {
                         .disabled(modelManager.isChecking || modelManager.downloadingModelID != nil)
                     }
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 8) {
                         let builtShort = String((modelManager.buildInfo?.tinyasrCommit ?? "dev").prefix(7))
                         Text("Движок tinyasr ABI v\(TinyASREngine.libraryVersion) · сборка \(builtShort)")
                             .font(.caption)
@@ -572,13 +573,27 @@ struct SettingsView: View {
 
                         if let eng = modelManager.engineStatus {
                             if eng.hasEngineUpdate {
-                                Label("Есть новый коммит движка (\(String(eng.latestCommit.prefix(7))))", systemImage: "arrow.up.circle.fill")
+                                Label("Есть новый коммит (\(String(eng.latestCommit.prefix(7))))", systemImage: "arrow.up.circle.fill")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(.orange)
-                                Button("Копировать команду обновления") {
-                                    TextInserter.copyToClipboard("cd ~/Developer/tiny-dictate && bash scripts/update-and-rebuild.sh")
+                                if let projectDir = Self.findLocalProjectDirectory() {
+                                    Button("Обновить и пересобрать") {
+                                        Self.launchTerminalUpdate(in: projectDir)
+                                    }
+                                    .controlSize(.mini)
+                                    .buttonStyle(.borderedProminent)
+                                    Button(uiState.copiedUpdateCommand ? "Скопировано!" : "Копировать") {
+                                        TextInserter.copyToClipboard("cd \"\(projectDir.path)\" && bash scripts/update-and-rebuild.sh")
+                                        uiState.copiedUpdateCommand = true
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                                            uiState.copiedUpdateCommand = false
+                                        }
+                                    }
+                                    .controlSize(.mini)
+                                } else {
+                                    Link("Скачать обновление", destination: URL(string: "https://github.com/SinitsaDA/govorun/releases/latest")!)
+                                        .font(.caption)
                                 }
-                                .controlSize(.mini)
                             } else {
                                 Label("Движок актуален", systemImage: "checkmark.circle.fill")
                                     .font(.caption)
@@ -605,12 +620,14 @@ struct SettingsView: View {
                     if let banner = modelManager.infoBanner {
                         Text(banner)
                             .font(.caption)
-                            .foregroundStyle(.green)
+                            .foregroundStyle(modelManager.hasModelOrVadUpdate ? .blue : (modelManager.engineStatus?.hasEngineUpdate == true ? .orange : .green))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let err = modelManager.lastCheckError {
                         Text(err)
                             .font(.caption)
                             .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(6)
@@ -673,7 +690,7 @@ struct SettingsView: View {
                             .foregroundStyle(.green)
                     }
                 }
-                Text("Нажмите «Проверить обновления», чтобы увидеть все доступные языки")
+                Text(RemoteTinyASRModel.description(for: modelID))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -686,6 +703,39 @@ struct SettingsView: View {
             }
         }
         .padding(.vertical, 3)
+    }
+
+    private static func findLocalProjectDirectory() -> URL? {
+        let fm = FileManager.default
+        let candidates = [
+            fm.homeDirectoryForCurrentUser.appendingPathComponent("Developer/tiny-dictate", isDirectory: true),
+            URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
+        ]
+        return candidates.first { dir in
+            fm.fileExists(atPath: dir.appendingPathComponent("scripts/update-and-rebuild.sh").path)
+        }
+    }
+
+    private static func launchTerminalUpdate(in projectDir: URL) {
+        let tmpDir = FileManager.default.temporaryDirectory
+        let cmdURL = tmpDir.appendingPathComponent("govorun-update-\(UUID().uuidString).command")
+        let escapedPath = projectDir.path.replacingOccurrences(of: "'", with: "'\\''")
+        let script = """
+        #!/usr/bin/env bash
+        set -e
+        cd '\(escapedPath)'
+        bash scripts/update-and-rebuild.sh
+        echo ""
+        echo "Готово! Нажмите Enter, чтобы закрыть окно..."
+        read -r
+        """
+        do {
+            try script.write(to: cmdURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cmdURL.path)
+            NSWorkspace.shared.open(cmdURL)
+        } catch {
+            TextInserter.copyToClipboard("cd \"\(projectDir.path)\" && bash scripts/update-and-rebuild.sh")
+        }
     }
 
     private func remoteModelRow(_ remote: RemoteTinyASRModel) -> some View {

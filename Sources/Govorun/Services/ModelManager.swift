@@ -16,19 +16,49 @@ struct RemoteTinyASRModel: Identifiable, Codable, Equatable {
     }
 
     var humanDescription: String {
+        Self.description(for: id)
+    }
+
+    static func description(for id: String) -> String {
         switch id {
-        case "en-ru-uk": return "Русский, English, Українська"
+        case "am": return "Амхарский (አማርኛ)"
+        case "ar": return "Арабский (العربية, 12 диалектов)"
+        case "be": return "Белорусский (Беларуская)"
+        case "bg-sr-hr-bs-sl-mk": return "Български, Српски, Hrvatski, Bosanski, Slovenščina, Македонски"
+        case "bn": return "Бенгальский (বাংলা)"
+        case "el": return "Греческий (Ελληνικά)"
         case "en-es-it-pt": return "English, Español, Italiano, Português"
-        case "fr-de": return "Français, Deutsch"
-        case "pl-cs-sk": return "Polski, Čeština, Slovenčina"
-        case "tr-az": return "Türkçe, Azərbaycanca"
-        case "zh": return "Китайский (中文)"
-        case "ar": return "Арабский (العربية)"
         case "en-fa": return "English, Персидский (فارسی)"
-        case "en-km": return "English, Кхмерский"
+        case "en-km": return "English, Кхмерский (ខ្មែរ)"
+        case "en-ru-uk": return "Русский, English, Українська"
+        case "fa": return "Персидский (فارسی)"
+        case "fr-de": return "Français, Deutsch"
+        case "gu-bn-pa-si-or-as": return "Гуджарати, Бенгальский, Пенджаби, Сингальский, Ория, Ассамский"
+        case "he": return "Иврит (עברית)"
         case "hi-mr-ur": return "Хинди, Маратхи, Урду"
+        case "hu-fi-et": return "Magyar, Suomi, Eesti"
         case "id-ms": return "Индонезийский, Малайский"
-        case "uz": return "Узбекский (латиница и кириллица)"
+        case "ja": return "Японский (日本語: кандзи, хирагана, катакана)"
+        case "ka-hy": return "Грузинский (ქართული), Армянский (Հայերեն)"
+        case "kk-ky": return "Казахский (Қазақша), Киргизский (Кыргызча)"
+        case "ko": return "Корейский (한국어)"
+        case "ku": return "Курдский (Курманджи, Сорани)"
+        case "lt-lv": return "Lietuvių, Latviešu"
+        case "mn": return "Монгольский (Монгол)"
+        case "my": return "Бирманский (မြန်မာ)"
+        case "nl-sv-no-da-is-af": return "Nederlands, Svenska, Norsk, Dansk, Íslenska, Afrikaans"
+        case "pl-cs-sk": return "Polski, Čeština, Slovenčina"
+        case "ro-sq": return "Română, Shqip"
+        case "ta-te-kn-ml": return "Тамильский, Телугу, Каннада, Малаялам"
+        case "tg": return "Таджикский (Тоҷикӣ)"
+        case "th-lo": return "Тайский (ไทย), Лаосский (ລາວ)"
+        case "tk": return "Туркменский (Türkmençe)"
+        case "tr-az": return "Türkçe, Azərbaycanca"
+        case "tt-ba": return "Татарский (Татарча), Башкирский (Башҡортса)"
+        case "uz": return "Узбекский (латиница и кириллица), English"
+        case "vi": return "Вьетнамский (Tiếng Việt)"
+        case "yue": return "Кантонский (粵語)"
+        case "zh": return "Китайский (中文: упрощённый и традиционный)"
         default: return id
         }
     }
@@ -88,6 +118,8 @@ private struct LocalModelsManifest: Codable {
 
 enum ModelManagerError: LocalizedError {
     case invalidResponse
+    case httpError(Int)
+    case rateLimited
     case untrustedDownloadURL
     case invalidModelIdentifier
     case fileTooLarge
@@ -99,6 +131,10 @@ enum ModelManagerError: LocalizedError {
         switch self {
         case .invalidResponse:
             return "Не удалось получить список моделей с GitHub (dkaraush/tinyasr)."
+        case .httpError(let code):
+            return "GitHub вернул ошибку HTTP \(code)."
+        case .rateLimited:
+            return "Превышен лимит запросов к GitHub API (HTTP 403/429). Попробуйте через несколько минут."
         case .untrustedDownloadURL:
             return "Заблокирована загрузка с недоверенного адреса (разрешены только HTTPS-хосты GitHub)."
         case .invalidModelIdentifier:
@@ -141,15 +177,20 @@ final class ModelManager: ObservableObject {
     private nonisolated static let maxDownloadBytes: Int64 = 150 * 1024 * 1024  // 150 MB cap for compressed archive
     private nonisolated static let maxUnpackedBytes: Int64 = 220 * 1024 * 1024  // 220 MB cap against gzip bombs
 
-    init() {
+    init(modelsDirectory customDirectory: URL? = nil) {
         let fm = FileManager.default
-        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let appDir = base.appendingPathComponent("Govorun", isDirectory: true)
-        self.modelsDirectory = appDir.appendingPathComponent("Models", isDirectory: true)
+        if let customDirectory {
+            self.modelsDirectory = customDirectory
+        } else {
+            let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let appDir = base.appendingPathComponent("Govorun", isDirectory: true)
+            self.modelsDirectory = appDir.appendingPathComponent("Models", isDirectory: true)
+            try? fm.createDirectory(at: appDir, withIntermediateDirectories: true)
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appDir.path)
+        }
         self.manifestURL = modelsDirectory.appendingPathComponent("manifest.json")
 
         try? fm.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
-        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appDir.path)
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: modelsDirectory.path)
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: manifestURL.path)
 
@@ -231,35 +272,62 @@ final class ModelManager: ObservableObject {
 
     func syncBundledDefaults() {
         let fm = FileManager.default
-        if installedModels["en-ru-uk"] == nil {
-            if resolveModelFile(modelID: "en-ru-uk") != nil {
+        var changed = false
+
+        // Prune manifest entries whose files no longer exist on disk first
+        for (id, info) in installedModels where !info.isBundledOnly {
+            let path = modelsDirectory.appendingPathComponent(info.unpackedName).path
+            if !fm.fileExists(atPath: path) {
+                installedModels.removeValue(forKey: id)
+                changed = true
+            }
+        }
+
+        let userDefaultModel = modelsDirectory.appendingPathComponent("en-ru-uk.tzf")
+        let hasUserDefaultModel = fm.fileExists(atPath: userDefaultModel.path)
+        if !hasUserDefaultModel, resolveModelFile(modelID: "en-ru-uk") != nil {
+            let bundledSha = buildInfo?.bundledModelSha
+            let prev = installedModels["en-ru-uk"]
+            if prev == nil || prev?.isBundledOnly == true && prev?.sha != bundledSha {
                 installedModels["en-ru-uk"] = InstalledModelInfo(
                     id: "en-ru-uk",
                     unpackedName: "en-ru-uk.tzf",
-                    sha: buildInfo?.bundledModelSha,
+                    sha: bundledSha,
                     updatedAt: Date(),
-                    isBundledOnly: !fm.fileExists(atPath: modelsDirectory.appendingPathComponent("en-ru-uk.tzf").path)
+                    isBundledOnly: true
                 )
+                changed = true
             }
         }
-        if installedVadSha == nil {
-            installedVadSha = buildInfo?.bundledVadSha
+
+        let userVAD = modelsDirectory.appendingPathComponent("silero_vad.onnx")
+        if !fm.fileExists(atPath: userVAD.path),
+           let bundledVadSha = buildInfo?.bundledVadSha, !bundledVadSha.isEmpty,
+           installedVadSha != bundledVadSha {
+            installedVadSha = bundledVadSha
+            changed = true
         }
 
         if let items = try? fm.contentsOfDirectory(at: modelsDirectory, includingPropertiesForKeys: nil) {
             for url in items where url.pathExtension == "tzf" {
                 let id = url.deletingPathExtension().lastPathComponent
                 guard Self.isValidModelID(id) else { continue }
-                if installedModels[id] == nil {
+                if installedModels[id] == nil || installedModels[id]?.isBundledOnly == true {
+                    let prevSha = installedModels[id]?.isBundledOnly == false ? installedModels[id]?.sha : nil
                     installedModels[id] = InstalledModelInfo(
                         id: id,
                         unpackedName: url.lastPathComponent,
-                        sha: nil,
+                        sha: prevSha,
                         updatedAt: Date(),
                         isBundledOnly: false
                     )
+                    changed = true
                 }
             }
+        }
+
+        if changed {
+            saveManifest()
         }
     }
 
@@ -324,10 +392,14 @@ final class ModelManager: ObservableObject {
         return remoteVAD.sha != localSha
     }
 
-    var hasAnyUpdate: Bool {
-        if engineStatus?.hasEngineUpdate == true { return true }
+    var hasModelOrVadUpdate: Bool {
         if hasVADUpdate { return true }
         return installedModels.keys.contains { hasUpdate(for: $0) }
+    }
+
+    var hasAnyUpdate: Bool {
+        if engineStatus?.hasEngineUpdate == true { return true }
+        return hasModelOrVadUpdate
     }
 
     func shouldAutoCheck() -> Bool {
@@ -358,8 +430,14 @@ final class ModelManager: ObservableObject {
             async let commitPair = URLSession.shared.data(for: finalCommitReq)
 
             let (modelsData, modelsResp) = try await modelsPair
-            guard let http = modelsResp as? HTTPURLResponse, http.statusCode == 200 else {
+            guard let http = modelsResp as? HTTPURLResponse else {
                 throw ModelManagerError.invalidResponse
+            }
+            if http.statusCode == 403 || http.statusCode == 429 {
+                throw ModelManagerError.rateLimited
+            }
+            guard http.statusCode == 200 else {
+                throw ModelManagerError.httpError(http.statusCode)
             }
 
             let items = try JSONDecoder().decode([GitHubContentItem].self, from: modelsData)
@@ -420,10 +498,13 @@ final class ModelManager: ObservableObject {
             self.lastCheckedAt = Date()
             saveManifest()
 
-            if hasAnyUpdate {
-                infoBanner = "Найдены обновления в dkaraush/tinyasr!"
+            if hasModelOrVadUpdate {
+                infoBanner = "Найдены обновления моделей в dkaraush/tinyasr!"
+            } else if let eng = engineStatus, eng.hasEngineUpdate {
+                let latestShort = String(eng.latestCommit.prefix(7))
+                infoBanner = "Вышел новый коммит движка dkaraush/tinyasr (\(latestShort)). Обновите и пересоберите приложение."
             } else {
-                infoBanner = "Установлены актуальные модели (\(parsedModels.count) доступно в каталоге)."
+                infoBanner = "Установлены актуальные движок и модели (\(parsedModels.count) доступно в каталоге)."
             }
         } catch {
             self.lastCheckError = error.localizedDescription
@@ -531,46 +612,25 @@ final class ModelManager: ObservableObject {
         var req = URLRequest(url: url)
         req.setValue("Govorun/1.1", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 120
-        let (asyncBytes, response) = try await URLSession.shared.bytes(for: req)
-        guard let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let finalURL = http.url,
-              Self.isAllowedDownloadURL(finalURL) else {
-            throw ModelManagerError.untrustedDownloadURL
-        }
 
-        if http.expectedContentLength > Self.maxDownloadBytes {
-            throw ModelManagerError.fileTooLarge
-        }
-
-        let total = http.expectedContentLength > 0 ? http.expectedContentLength : max(expectedSize, 1)
-        FileManager.default.createFile(atPath: destination.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        let handle = try FileHandle(forWritingTo: destination)
-        defer { try? handle.close() }
-
-        var buffer = Data()
-        buffer.reserveCapacity(65_536)
-        var received: Int64 = 0
-        var lastReported: Double = 0
-
-        for try await byte in asyncBytes {
-            buffer.append(byte)
-            received += 1
-            if received > Self.maxDownloadBytes {
-                throw ModelManagerError.fileTooLarge
-            }
-            if buffer.count >= 65_536 {
-                try handle.write(contentsOf: buffer)
-                buffer.removeAll(keepingCapacity: true)
-                let p = min(0.78, Double(received) / Double(total) * 0.78)
-                if p - lastReported >= 0.02 {
-                    lastReported = p
-                    self.downloadProgress = p
-                }
+        let delegate = SafeDownloadDelegate(
+            destination: destination,
+            expectedSize: expectedSize,
+            maxBytes: Self.maxDownloadBytes
+        ) { [weak self] progress in
+            Task { @MainActor [weak self] in
+                self?.downloadProgress = progress
             }
         }
-        if !buffer.isEmpty {
-            try handle.write(contentsOf: buffer)
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                delegate.start(with: session, request: req, continuation: continuation)
+            }
+        } onCancel: {
+            delegate.cancel()
         }
     }
 
@@ -623,6 +683,159 @@ final class ModelManager: ObservableObject {
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
             throw ModelManagerError.decompressionFailed
+        }
+    }
+}
+
+private final class SafeDownloadDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private let destination: URL
+    private let expectedSize: Int64
+    private let maxBytes: Int64
+    private let onProgress: @Sendable (Double) -> Void
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var task: URLSessionDownloadTask?
+    private var lastReportedProgress: Double = 0
+    private var overrideError: Error?
+    private var didMoveFile = false
+    private var isCancelled = false
+
+    init(
+        destination: URL,
+        expectedSize: Int64,
+        maxBytes: Int64,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) {
+        self.destination = destination
+        self.expectedSize = expectedSize
+        self.maxBytes = maxBytes
+        self.onProgress = onProgress
+    }
+
+    func start(with session: URLSession, request: URLRequest, continuation: CheckedContinuation<Void, Error>) {
+        lock.lock()
+        if isCancelled {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.continuation = continuation
+        let downloadTask = session.downloadTask(with: request)
+        self.task = downloadTask
+        lock.unlock()
+        downloadTask.resume()
+    }
+
+    func cancel() {
+        lock.lock()
+        isCancelled = true
+        let activeTask = task
+        lock.unlock()
+        activeTask?.cancel()
+    }
+
+    private func setOverrideErrorAndCancel(_ error: Error, for task: URLSessionTask) {
+        lock.lock()
+        if overrideError == nil {
+            overrideError = error
+        }
+        lock.unlock()
+        task.cancel()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let url = request.url, ModelManager.isAllowedDownloadURL(url) else {
+            setOverrideErrorAndCancel(ModelManagerError.untrustedDownloadURL, for: task)
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        if totalBytesWritten > maxBytes || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > maxBytes) {
+            setOverrideErrorAndCancel(ModelManagerError.fileTooLarge, for: downloadTask)
+            return
+        }
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : max(expectedSize, 1)
+        let progress = min(0.78, Double(totalBytesWritten) / Double(total) * 0.78)
+        lock.lock()
+        let shouldReport = (progress - lastReportedProgress) >= 0.02
+        if shouldReport {
+            lastReportedProgress = progress
+        }
+        lock.unlock()
+        if shouldReport {
+            onProgress(progress)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        guard let http = downloadTask.response as? HTTPURLResponse else {
+            lock.lock(); overrideError = ModelManagerError.invalidResponse; lock.unlock()
+            return
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            lock.lock(); overrideError = ModelManagerError.httpError(http.statusCode); lock.unlock()
+            return
+        }
+        guard let finalURL = http.url, ModelManager.isAllowedDownloadURL(finalURL) else {
+            lock.lock(); overrideError = ModelManagerError.untrustedDownloadURL; lock.unlock()
+            return
+        }
+
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: location.path)
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            if size > maxBytes {
+                lock.lock(); overrideError = ModelManagerError.fileTooLarge; lock.unlock()
+                return
+            }
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.moveItem(at: location, to: destination)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+            lock.lock(); didMoveFile = true; lock.unlock()
+        } catch {
+            lock.lock(); overrideError = error; lock.unlock()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        let customErr = overrideError
+        let moved = didMoveFile
+        lock.unlock()
+
+        guard let cont else { return }
+        if let customErr {
+            cont.resume(throwing: customErr)
+        } else if let error {
+            cont.resume(throwing: error)
+        } else if moved {
+            cont.resume()
+        } else {
+            cont.resume(throwing: ModelManagerError.invalidResponse)
         }
     }
 }

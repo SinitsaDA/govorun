@@ -16,10 +16,20 @@ if [ ! -f "$LIB_PATH" ] || [ ! -f "$MODELS_DIR/en-ru-uk.tzf" ] || [ ! -f "$MODEL
     bash "$ROOT_DIR/scripts/fetch-and-build-tinyasr.sh"
 fi
 
+if [ -f "$TINYASR_DIR/include/tinyasr.h" ] && ! cmp -s "$TINYASR_DIR/include/tinyasr.h" "$ROOT_DIR/Sources/CTinyASR/include/tinyasr.h"; then
+    cp "$TINYASR_DIR/include/tinyasr.h" "$ROOT_DIR/Sources/CTinyASR/include/tinyasr.h"
+fi
+
+BIN_DIR="$(cd "$ROOT_DIR" && swift build -c release --show-bin-path)"
+BIN_PATH="$BIN_DIR/$APP_NAME"
+if [ -f "$BIN_PATH" ] && { [ "$LIB_PATH" -nt "$BIN_PATH" ] || [ "$ROOT_DIR/Sources/CTinyASR/include/tinyasr.h" -nt "$BIN_PATH" ]; }; then
+    echo "==> Обнаружена новая libtinyasr.a — перелинковка бинарника..."
+    rm -f "$BIN_PATH"
+fi
+
 echo "==> Сборка Swift-приложения ($APP_NAME, release)..."
 (cd "$ROOT_DIR" && swift build -c release)
 
-BIN_PATH="$(cd "$ROOT_DIR" && swift build -c release --show-bin-path)/$APP_NAME"
 if [ ! -f "$BIN_PATH" ]; then
     echo "Ошибка: бинарник не найден по пути $BIN_PATH" >&2
     exit 1
