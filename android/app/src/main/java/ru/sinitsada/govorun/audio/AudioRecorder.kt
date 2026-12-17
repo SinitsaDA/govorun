@@ -1,7 +1,11 @@
 package ru.sinitsada.govorun.audio
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +36,8 @@ class AudioRecorder {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var recordJob: Job? = null
     private var audioRecord: AudioRecord? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     private val bufferLock = Any()
     private val chunks = ArrayList<FloatArray>()
@@ -48,10 +54,31 @@ class AudioRecorder {
 
     @SuppressLint("MissingPermission")
     fun start(
+        context: Context? = null,
+        duckMedia: Boolean = false,
         onChunk: ((FloatArray) -> Unit)? = null,
         onAutoStop: (() -> Unit)? = null
     ) {
         if (_isRecording.value) return
+
+        if (context != null && duckMedia) {
+            runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                if (am != null) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .build()
+                    am.requestAudioFocus(req)
+                    audioManager = am
+                    audioFocusRequest = req
+                }
+            }
+        }
 
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -136,6 +163,11 @@ class AudioRecorder {
         recordJob?.cancelAndJoin()
         recordJob = null
         runCatching { recorder?.release() }
+        audioFocusRequest?.let { req ->
+            runCatching { audioManager?.abandonAudioFocusRequest(req) }
+        }
+        audioFocusRequest = null
+        audioManager = null
         _level.value = 0f
 
         val merged: FloatArray

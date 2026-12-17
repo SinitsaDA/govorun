@@ -24,6 +24,8 @@ enum class AnimationStyle(val title: String, val subtitle: String) {
     WAVE("Волна", "Скользящий световой луч")
 }
 
+const val HISTORY_RETENTION_FOREVER = 36500
+
 @Serializable
 data class ReplacementRule(
     val id: String = UUID.randomUUID().toString(),
@@ -31,6 +33,40 @@ data class ReplacementRule(
     val to: String,
     val caseInsensitive: Boolean = true,
     val enabled: Boolean = true
+)
+
+@Serializable
+data class VoiceSnippet(
+    val id: String = UUID.randomUUID().toString(),
+    val trigger: String,
+    val expansion: String,
+    val caseInsensitive: Boolean = true,
+    val enabled: Boolean = true
+)
+
+@Serializable
+data class PortableReplacement(
+    val from: String = "",
+    val to: String = "",
+    val case_insensitive: Boolean? = null,
+    val caseInsensitive: Boolean? = null,
+    val enabled: Boolean = true
+)
+
+@Serializable
+data class PortableSnippet(
+    val trigger: String = "",
+    val expansion: String = "",
+    val case_insensitive: Boolean? = null,
+    val caseInsensitive: Boolean? = null,
+    val enabled: Boolean = true
+)
+
+@Serializable
+data class DictionaryBundle(
+    val version: Int = 1,
+    val replacements: List<PortableReplacement> = emptyList(),
+    val snippets: List<PortableSnippet> = emptyList()
 )
 
 @Serializable
@@ -68,6 +104,12 @@ data class AppSettings(
     val keyboardStyle: KeyboardStyle = KeyboardStyle.AUTO,
     val keyboardThemeMode: KeyboardThemeMode = KeyboardThemeMode.SYSTEM,
     val appendTrailingSpace: Boolean = true,
+    val stripTrailingPeriod: Boolean = false,
+    val voiceCommandsEnabled: Boolean = true,
+    val removeFillerWords: Boolean = false,
+    val offlineMode: Boolean = false,
+    val muteMediaWhileRecording: Boolean = true,
+    val historyRetentionDays: Int = HISTORY_RETENTION_FOREVER,
     val hapticFeedback: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val beamWidth: Int = 4,
@@ -78,7 +120,8 @@ data class AppSettings(
     val imeAutoReturn: Boolean = false,
     val floatingXFraction: Float = -1f,
     val floatingYFraction: Float = 0.56f,
-    val replacements: List<ReplacementRule> = defaultReplacements()
+    val replacements: List<ReplacementRule> = defaultReplacements(),
+    val voiceSnippets: List<VoiceSnippet> = emptyList()
 ) {
     companion object {
         fun defaultReplacements(): List<ReplacementRule> = listOf(

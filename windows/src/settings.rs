@@ -505,6 +505,46 @@ impl ReplacementRule {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceSnippet {
+    #[serde(default = "Uuid::new_v4")]
+    pub id: Uuid,
+    pub trigger: String,
+    pub expansion: String,
+    #[serde(default = "default_true")]
+    pub case_insensitive: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl VoiceSnippet {
+    pub fn new(trigger: impl Into<String>, expansion: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            trigger: trigger.into(),
+            expansion: expansion.into(),
+            case_insensitive: true,
+            enabled: true,
+        }
+    }
+}
+
+/// Cross-platform portable JSON bundle for sharing dictionary rules & voice snippets
+/// between Windows, macOS, and Android.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictionaryBundle {
+    #[serde(default = "default_bundle_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub replacements: Vec<ReplacementRule>,
+    #[serde(default)]
+    pub snippets: Vec<VoiceSnippet>,
+}
+
+fn default_bundle_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DictationRecord {
     #[serde(default = "Uuid::new_v4")]
@@ -533,6 +573,12 @@ fn default_beam_width() -> usize {
     4
 }
 
+pub const HISTORY_RETENTION_FOREVER: u32 = 36500;
+
+fn default_history_retention_days() -> u32 {
+    HISTORY_RETENTION_FOREVER
+}
+
 fn default_replacements() -> Vec<ReplacementRule> {
     vec![
         ReplacementRule::new("гитеа", "Gitea"),
@@ -555,6 +601,8 @@ pub struct StoredSettings {
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
+    pub offline_mode: bool,
+    #[serde(default)]
     pub preferred_mic_name: String,
     #[serde(default = "default_true")]
     pub play_sounds: bool,
@@ -574,10 +622,20 @@ pub struct StoredSettings {
     pub floating_button_y: Option<i32>,
     #[serde(default = "default_true")]
     pub append_trailing_space: bool,
+    #[serde(default)]
+    pub strip_trailing_period: bool,
+    #[serde(default = "default_true")]
+    pub voice_commands_enabled: bool,
+    #[serde(default)]
+    pub remove_filler_words: bool,
+    #[serde(default = "default_history_retention_days")]
+    pub history_retention_days: u32,
     #[serde(default = "default_beam_width")]
     pub beam_width: usize,
     #[serde(default = "default_replacements")]
     pub replacements: Vec<ReplacementRule>,
+    #[serde(default)]
+    pub voice_snippets: Vec<VoiceSnippet>,
 }
 
 impl Default for StoredSettings {
@@ -588,6 +646,7 @@ impl Default for StoredSettings {
             active_model_id: default_active_model(),
             language_code: default_language(),
             auto_check_updates: true,
+            offline_mode: false,
             preferred_mic_name: String::new(),
             play_sounds: true,
             restore_clipboard: true,
@@ -598,9 +657,62 @@ impl Default for StoredSettings {
             floating_button_x: None,
             floating_button_y: None,
             append_trailing_space: true,
+            strip_trailing_period: false,
+            voice_commands_enabled: true,
+            remove_filler_words: false,
+            history_retention_days: HISTORY_RETENTION_FOREVER,
             beam_width: default_beam_width(),
             replacements: default_replacements(),
+            voice_snippets: Vec::new(),
         }
+    }
+}
+
+impl StoredSettings {
+    pub fn export_dictionary_json(&self) -> Result<String, String> {
+        let bundle = DictionaryBundle {
+            version: 1,
+            replacements: self.replacements.clone(),
+            snippets: self.voice_snippets.clone(),
+        };
+        serde_json::to_string_pretty(&bundle)
+            .map_err(|e| format!("Ошибка экспорта словаря: {e}"))
+    }
+
+    pub fn merge_dictionary_json(&mut self, raw: &str) -> Result<(usize, usize), String> {
+        let bundle: DictionaryBundle = serde_json::from_str(raw.trim())
+            .map_err(|e| format!("Некорректный JSON словаря: {e}"))?;
+        let mut added_rules = 0usize;
+        for rule in bundle.replacements {
+            let from_key = rule.from.trim().to_lowercase();
+            if from_key.is_empty() || rule.to.trim().is_empty() {
+                continue;
+            }
+            if !self
+                .replacements
+                .iter()
+                .any(|r| r.from.trim().to_lowercase() == from_key)
+            {
+                self.replacements.push(rule);
+                added_rules += 1;
+            }
+        }
+        let mut added_snippets = 0usize;
+        for sn in bundle.snippets {
+            let trig_key = sn.trigger.trim().to_lowercase();
+            if trig_key.is_empty() || sn.expansion.trim().is_empty() {
+                continue;
+            }
+            if !self
+                .voice_snippets
+                .iter()
+                .any(|s| s.trigger.trim().to_lowercase() == trig_key)
+            {
+                self.voice_snippets.push(sn);
+                added_snippets += 1;
+            }
+        }
+        Ok((added_rules, added_snippets))
     }
 }
 
@@ -635,13 +747,15 @@ impl SettingsStore {
             .and_then(|s| serde_json::from_str::<Vec<DictationRecord>>(&s).ok())
             .unwrap_or_default();
 
-        Self {
+        let mut store = Self {
             settings,
             history,
             settings_path,
             history_path,
-            max_history: 100,
-        }
+            max_history: 200,
+        };
+        store.prune_expired_history();
+        store
     }
 
     pub fn save_settings(&self) -> Result<(), String> {
@@ -656,11 +770,43 @@ impl SettingsStore {
     }
 
     pub fn add_record(&mut self, record: DictationRecord) {
+        if self.settings.history_retention_days == 0 {
+            return;
+        }
         self.history.insert(0, record);
+        self.prune_expired_history();
         if self.history.len() > self.max_history {
             self.history.truncate(self.max_history);
         }
         self.save_history();
+    }
+
+    pub fn delete_record(&mut self, id: Uuid) {
+        let before = self.history.len();
+        self.history.retain(|r| r.id != id);
+        if self.history.len() != before {
+            self.save_history();
+        }
+    }
+
+    pub fn restore_history(&mut self, records: Vec<DictationRecord>) {
+        self.history = records;
+        self.prune_expired_history();
+        self.save_history();
+    }
+
+    pub fn prune_expired_history(&mut self) {
+        let days = self.settings.history_retention_days;
+        let before = self.history.len();
+        if days == 0 {
+            self.history.clear();
+        } else if days < HISTORY_RETENTION_FOREVER {
+            let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+            self.history.retain(|r| r.created_at >= cutoff);
+        }
+        if self.history.len() != before {
+            self.save_history();
+        }
     }
 
     pub fn clear_history(&mut self) {

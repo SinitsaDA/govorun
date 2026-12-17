@@ -549,6 +549,8 @@ class GovorunAccessibilityService :
                     lowCpu = false
                 )
                 recorder.start(
+                    context = applicationContext,
+                    duckMedia = settings.muteMediaWhileRecording,
                     onChunk = { chunk -> app.engine.pushLiveChunk(chunk) },
                     onAutoStop = {
                         serviceScope.launch { finishOverlayDictation(insertImmediately = !settings.tapTextToInsert) }
@@ -573,10 +575,9 @@ class GovorunAccessibilityService :
                 val rec = recorder.stop()
                 val res = app.engine.finishLiveSession()
                 val settings = app.settingsRepository.settings.value
-                val processed = TextProcessor.apply(
+                val processed = TextProcessor.process(
                     rawText = res.text,
-                    replacements = settings.replacements,
-                    appendTrailingSpace = settings.appendTrailingSpace
+                    settings = settings
                 )
 
                 if (processed.isBlank()) {

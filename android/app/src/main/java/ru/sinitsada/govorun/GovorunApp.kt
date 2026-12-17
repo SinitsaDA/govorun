@@ -32,7 +32,8 @@ class GovorunApp : Application() {
 
         appScope.launch {
             ensureEngineReady()
-            if (settingsRepository.settings.value.autoCheckUpdates && modelManager.shouldAutoCheck()) {
+            val s = settingsRepository.settings.value
+            if (!s.offlineMode && s.autoCheckUpdates && modelManager.shouldAutoCheck()) {
                 modelManager.checkForUpdates()
             }
         }

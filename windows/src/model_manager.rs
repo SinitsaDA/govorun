@@ -19,7 +19,71 @@ const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
 ];
 const MAX_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024; // 150 MB cap for compressed archive
 const MAX_UNPACKED_BYTES: u64 = 220 * 1024 * 1024; // 220 MB cap against gzip bombs
-const USER_AGENT: &str = "Govorun/1.1 (Windows)";
+const USER_AGENT: &str = "Govorun/1.3 (Windows)";
+
+pub fn current_app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Compares dotted semantic versions like `"1.3.1"` vs `"1.3.0"`.
+pub fn is_newer_version(remote: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Vec<u32> {
+        s.trim()
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| {
+                p.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse::<u32>()
+                    .unwrap_or(0)
+            })
+            .collect()
+    };
+    let r = parse(remote);
+    let c = parse(current);
+    let len = r.len().max(c.len());
+    for i in 0..len {
+        let rv = *r.get(i).unwrap_or(&0);
+        let cv = *c.get(i).unwrap_or(&0);
+        if rv != cv {
+            return rv > cv;
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteAppRelease {
+    pub tag: String,
+    pub version: String,
+    pub html_url: String,
+    pub setup_url: Option<String>,
+}
+
+impl RemoteAppRelease {
+    pub fn is_update_available(&self) -> bool {
+        is_newer_version(&self.version, current_app_version())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseItem {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteTinyAsrModel {
@@ -166,6 +230,7 @@ pub struct CheckUpdatesOutcome {
     pub remote_models: Vec<RemoteTinyAsrModel>,
     pub remote_vad: Option<RemoteTinyAsrModel>,
     pub engine_status: Option<RemoteEngineStatus>,
+    pub app_release: Option<RemoteAppRelease>,
 }
 
 pub struct ModelManager {
@@ -178,6 +243,7 @@ pub struct ModelManager {
     pub remote_models: Vec<RemoteTinyAsrModel>,
     pub remote_vad: Option<RemoteTinyAsrModel>,
     pub engine_status: Option<RemoteEngineStatus>,
+    pub latest_app_release: Option<RemoteAppRelease>,
 }
 
 impl ModelManager {
@@ -197,6 +263,7 @@ impl ModelManager {
             remote_models: Vec::new(),
             remote_vad: None,
             engine_status: None,
+            latest_app_release: None,
         };
         mgr.load_manifest();
         mgr.sync_bundled_defaults();
@@ -485,6 +552,9 @@ impl ModelManager {
         self.remote_models = outcome.remote_models;
         self.remote_vad = outcome.remote_vad;
         self.engine_status = outcome.engine_status;
+        if outcome.app_release.is_some() {
+            self.latest_app_release = outcome.app_release;
+        }
         self.last_checked_at = Some(Utc::now());
         self.save_manifest();
     }
@@ -601,10 +671,49 @@ impl ModelManager {
                 built_commit,
             });
 
+        let app_release = agent
+            .get("https://api.github.com/repos/SinitsaDA/govorun/releases?per_page=10")
+            .call()
+            .ok()
+            .and_then(|r| r.into_json::<Vec<GitHubReleaseItem>>().ok())
+            .and_then(|releases| {
+                releases
+                    .into_iter()
+                    .filter(|r| !r.draft && !r.prerelease)
+                    .filter_map(|r| {
+                        let ver = r.tag_name.strip_prefix("windows-v")?.to_string();
+                        if !Self::is_allowed_download_url(&r.html_url) {
+                            return None;
+                        }
+                        let setup_url = r
+                            .assets
+                            .into_iter()
+                            .find(|a| a.name.ends_with("-Setup.exe"))
+                            .map(|a| a.browser_download_url)
+                            .filter(|u| Self::is_allowed_download_url(u));
+                        Some(RemoteAppRelease {
+                            tag: r.tag_name,
+                            version: ver,
+                            html_url: r.html_url,
+                            setup_url,
+                        })
+                    })
+                    .max_by(|a, b| {
+                        if is_newer_version(&a.version, &b.version) {
+                            std::cmp::Ordering::Greater
+                        } else if is_newer_version(&b.version, &a.version) {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+            });
+
         Ok(CheckUpdatesOutcome {
             remote_models: parsed_models,
             remote_vad: found_vad,
             engine_status,
+            app_release,
         })
     }
 
@@ -836,5 +945,13 @@ mod tests {
         let _ = fs::remove_file(&p);
         // `printf "hello\n" | git hash-object --stdin` == ce013625030ba8dba906f756967f9e9ca394464a
         assert_eq!(sha, "ce013625030ba8dba906f756967f9e9ca394464a");
+    }
+
+    #[test]
+    fn compares_semver_strings() {
+        assert!(is_newer_version("1.3.1", "1.3.0"));
+        assert!(is_newer_version("2.0.0", "1.9.9"));
+        assert!(!is_newer_version("1.3.0", "1.3.0"));
+        assert!(!is_newer_version("1.2.9", "1.3.0"));
     }
 }

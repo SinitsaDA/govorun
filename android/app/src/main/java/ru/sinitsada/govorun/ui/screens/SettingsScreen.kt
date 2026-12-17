@@ -17,6 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -28,8 +30,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ru.sinitsada.govorun.data.TextProcessor
 import ru.sinitsada.govorun.ime.KeyboardThemeResolver
 import ru.sinitsada.govorun.model.AnimationStyle
 import ru.sinitsada.govorun.model.AppSettings
@@ -47,6 +52,7 @@ import ru.sinitsada.govorun.model.KeyboardThemeMode
 import ru.sinitsada.govorun.model.LanguageChoice
 import ru.sinitsada.govorun.model.ReplacementRule
 import ru.sinitsada.govorun.model.TriggerMode
+import ru.sinitsada.govorun.model.VoiceSnippet
 import ru.sinitsada.govorun.ui.components.VoiceWaveCanvas
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -54,11 +60,79 @@ import ru.sinitsada.govorun.ui.components.VoiceWaveCanvas
 fun SettingsScreen(
     settings: AppSettings,
     availableLanguages: List<String>,
-    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onExportDictionary: () -> Unit,
+    onImportDictionary: () -> String
 ) {
     val langChoices = remember(availableLanguages) { LanguageChoice.choices(availableLanguages) }
     var newFrom by remember { mutableStateOf("") }
     var newTo by remember { mutableStateOf("") }
+    var newSnippetTrigger by remember { mutableStateOf("") }
+    var newSnippetExpansion by remember { mutableStateOf("") }
+    var dictStatus by remember { mutableStateOf<String?>(null) }
+    var editingRule by remember { mutableStateOf<ReplacementRule?>(null) }
+    var editFrom by remember { mutableStateOf("") }
+    var editTo by remember { mutableStateOf("") }
+    var editCaseInsensitive by remember { mutableStateOf(true) }
+
+    editingRule?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingRule = null },
+            title = { Text("Изменить правило") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editFrom,
+                        onValueChange = { editFrom = it },
+                        label = { Text("Услышано") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editTo,
+                        onValueChange = { editTo = it },
+                        label = { Text("Заменить на") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = editCaseInsensitive,
+                            onCheckedChange = { editCaseInsensitive = it }
+                        )
+                        Text("Не учитывать регистр букв", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val f = editFrom.trim()
+                        val t = editTo.trim()
+                        if (f.isNotEmpty() && t.isNotEmpty()) {
+                            onUpdateSettings { s ->
+                                s.copy(replacements = s.replacements.map {
+                                    if (it.id == target.id) {
+                                        it.copy(from = f, to = t, caseInsensitive = editCaseInsensitive)
+                                    } else {
+                                        it
+                                    }
+                                })
+                            }
+                            editingRule = null
+                        }
+                    }
+                ) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingRule = null }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -101,6 +175,107 @@ fun SettingsScreen(
             )
         }
 
+        // Smart Text Processing + Live Preview
+        SettingsCard(title = "Обработка текста") {
+            ToggleRow(
+                title = "Голосовые команды",
+                subtitle = "«Новый абзац», «новая строка», «следующий пункт»",
+                checked = settings.voiceCommandsEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(voiceCommandsEnabled = v) } }
+            )
+            ToggleRow(
+                title = "Убирать слова-паразиты",
+                subtitle = "Очищает «эээ», «ммм», лишние «ну,», «типа,», «короче,»",
+                checked = settings.removeFillerWords,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(removeFillerWords = v) } }
+            )
+            ToggleRow(
+                title = "Не ставить точку в конце фразы",
+                subtitle = "Удобно для коротких сообщений в мессенджерах",
+                checked = settings.stripTrailingPeriod,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(stripTrailingPeriod = v) } }
+            )
+            ToggleRow(
+                title = "Добавлять пробел после фразы",
+                subtitle = "Удобно, если диктуете несколько предложений подряд",
+                checked = settings.appendTrailingSpace,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(appendTrailingSpace = v) } }
+            )
+
+            val sampleRaw = "Эээ, привет, новый абзац следующий пункт проверить гитеа."
+            val sampleOut = TextProcessor.process(sampleRaw, settings).trim()
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Пример: «$sampleRaw»",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Результат:\n$sampleOut",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        // Behavior, quality & privacy
+        SettingsCard(title = "Качество, звук и приватность") {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = settings.beamWidth >= 4,
+                    onClick = { onUpdateSettings { it.copy(beamWidth = 4) } },
+                    label = { Text("Баланс (рекомендуется)") }
+                )
+                FilterChip(
+                    selected = settings.beamWidth == 1,
+                    onClick = { onUpdateSettings { it.copy(beamWidth = 1) } },
+                    label = { Text("Максимальная скорость") }
+                )
+            }
+
+            ToggleRow(
+                title = "Приглушать музыку и видео во время записи",
+                subtitle = "Чтобы звук с телефона не мешал микрофону",
+                checked = settings.muteMediaWhileRecording,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(muteMediaWhileRecording = v) } }
+            )
+
+            ToggleRow(
+                title = "Виброотклик",
+                subtitle = "Короткая вибрация при старте, вставке и остановке записи",
+                checked = settings.hapticFeedback,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(hapticFeedback = v) } }
+            )
+
+            ToggleRow(
+                title = "Режим «Полностью офлайн»",
+                subtitle = "Отключает даже автоматические проверки обновлений",
+                checked = settings.offlineMode,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(offlineMode = v) } }
+            )
+
+            if (!settings.offlineMode) {
+                ToggleRow(
+                    title = "Автопроверка обновлений языков",
+                    subtitle = "Раз в сутки проверять каталог языковых пакетов",
+                    checked = settings.autoCheckUpdates,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(autoCheckUpdates = v) } }
+                )
+            }
+        }
+
         // Animation style with live preview
         SettingsCard(title = "Анимация записи") {
             VoiceWaveCanvas(
@@ -131,11 +306,11 @@ fun SettingsScreen(
             )
         }
 
-        // Adaptive keyboard appearance (OEM style + Light/Dark theme)
-        SettingsCard(title = "Внешний вид клавиатуры") {
+        // Keyboard & floating button
+        SettingsCard(title = "Клавиатура Говоруна и плавающая кнопка") {
             val detected = remember { KeyboardThemeResolver.detectDeviceStyle() }
             Text(
-                text = "Стиль клавиш (определено для этого телефона: ${detected.title}):",
+                text = "Стиль клавиш (определено: ${detected.title}):",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -169,12 +344,11 @@ fun SettingsScreen(
                     )
                 }
             }
-        }
 
-        // Keyboard & live glass bar settings
-        SettingsCard(title = "Клавиатура и живая расшифровка") {
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
             ToggleRow(
-                title = "Верхний ряд цифр (1–0) на клавиатуре",
+                title = "Верхний ряд цифр (1–0)",
                 subtitle = "Цифры всегда под рукой над буквами",
                 checked = settings.showNumberRow,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(showNumberRow = v) } }
@@ -182,16 +356,30 @@ fun SettingsScreen(
 
             ToggleRow(
                 title = "Сначала показать текст — вставлять по нажатию",
-                subtitle = "После кнопки «Стоп» текст остаётся в стеклянной строке: нажмите на текст, чтобы вставить, или «Отмена»",
+                subtitle = "После кнопки «Стоп» можно проверить текст перед вставкой",
                 checked = settings.tapTextToInsert,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(tapTextToInsert = v) } }
             )
 
             ToggleRow(
                 title = "Плавающая кнопка: только с клавиатурой",
-                subtitle = "Появляется, когда открыта клавиатура, и автоматически исчезает после её закрытия",
+                subtitle = "Появляется при открытии клавиатуры и исчезает после её закрытия",
                 checked = settings.floatingOnlyWithKeyboard,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(floatingOnlyWithKeyboard = v) } }
+            )
+
+            ToggleRow(
+                title = "Сразу слушать при открытии клавиатуры",
+                subtitle = "Запись начинается автоматически при переключении на Говорун",
+                checked = settings.imeAutoStart,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(imeAutoStart = v) } }
+            )
+
+            ToggleRow(
+                title = "Возвращать обычную клавиатуру после вставки",
+                subtitle = "Автоматически переключаться обратно на прошлую клавиатуру",
+                checked = settings.imeAutoReturn,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(imeAutoReturn = v) } }
             )
 
             if (settings.floatingXFraction >= 0f) {
@@ -207,67 +395,38 @@ fun SettingsScreen(
             }
         }
 
-        // Behavior & quality
-        SettingsCard(title = "Поведение и точность") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = settings.beamWidth >= 4,
-                    onClick = { onUpdateSettings { it.copy(beamWidth = 4) } },
-                    label = { Text("Высокая точность (beam 4)") }
-                )
-                FilterChip(
-                    selected = settings.beamWidth == 1,
-                    onClick = { onUpdateSettings { it.copy(beamWidth = 1) } },
-                    label = { Text("Макс. скорость (beam 1)") }
-                )
-            }
-
-            ToggleRow(
-                title = "Добавлять пробел после фразы",
-                subtitle = "Удобно, если диктуете несколько предложений подряд",
-                checked = settings.appendTrailingSpace,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(appendTrailingSpace = v) } }
-            )
-
-            ToggleRow(
-                title = "Виброотклик",
-                subtitle = "Короткая вибрация при старте, вставке и остановке записи",
-                checked = settings.hapticFeedback,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(hapticFeedback = v) } }
-            )
-
-            ToggleRow(
-                title = "Клавиатура IME: сразу слушать при открытии",
-                subtitle = "В режиме отдельной клавиатуры запись начинается автоматически",
-                checked = settings.imeAutoStart,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(imeAutoStart = v) } }
-            )
-
-            ToggleRow(
-                title = "Клавиатура IME: возвращать обычную клавиатуру",
-                subtitle = "После вставки текста автоматически переключиться обратно",
-                checked = settings.imeAutoReturn,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(imeAutoReturn = v) } }
-            )
-
-            ToggleRow(
-                title = "Автопроверка обновлений моделей",
-                subtitle = "Раз в сутки проверять каталог dkaraush/tinyasr",
-                checked = settings.autoCheckUpdates,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(autoCheckUpdates = v) } }
-            )
-        }
-
-        // User replacement dictionary
+        // User replacement dictionary + Export/Import
         SettingsCard(title = "Словарь автозамен") {
             Text(
-                text = "Исправляет специфические названия, бренды и термины сразу после распознавания.",
+                text = "Исправляет названия, бренды и термины только по целым словам (не ломает другие слова).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(onClick = {
+                    onExportDictionary()
+                    dictStatus = "Словарь и шаблоны скопированы в буфер (совместимы с Windows и Mac)."
+                }) {
+                    Text("Экспорт в буфер")
+                }
+                OutlinedButton(onClick = {
+                    dictStatus = onImportDictionary()
+                }) {
+                    Text("Импорт из буфера")
+                }
+            }
+
+            dictStatus?.let { msg ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -296,7 +455,7 @@ fun SettingsScreen(
                     val to = newTo.trim()
                     if (from.isNotEmpty() && to.isNotEmpty()) {
                         onUpdateSettings { s ->
-                            s.copy(replacements = listOf(ReplacementRule(from = from, to = to)) + s.replacements)
+                            s.copy(replacements = s.replacements + ReplacementRule(from = from, to = to))
                         }
                         newFrom = ""
                         newTo = ""
@@ -326,11 +485,31 @@ fun SettingsScreen(
                                 }
                             }
                         )
-                        Text(
-                            text = "${rule.from} → ${rule.to}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${rule.from} → ${rule.to}",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            if (!rule.caseInsensitive) {
+                                Text(
+                                    text = "с учётом регистра",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(onClick = {
+                            editingRule = rule
+                            editFrom = rule.from
+                            editTo = rule.to
+                            editCaseInsensitive = rule.caseInsensitive
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Изменить правило",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         IconButton(onClick = {
                             onUpdateSettings { s ->
                                 s.copy(replacements = s.replacements.filterNot { it.id == rule.id })
@@ -339,6 +518,94 @@ fun SettingsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
                                 contentDescription = "Удалить правило",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Voice Snippets
+        SettingsCard(title = "Голосовые шаблоны (сниппеты)") {
+            Text(
+                text = "Произнесите короткую фразу (например «моя почта») — Говорун вставит готовый текст целиком.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedTextField(
+                value = newSnippetTrigger,
+                onValueChange = { newSnippetTrigger = it },
+                placeholder = { Text("Кодовая фраза (напр. моя почта)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = newSnippetExpansion,
+                onValueChange = { newSnippetExpansion = it },
+                placeholder = { Text("Готовый текст для вставки…") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(
+                onClick = {
+                    val trig = newSnippetTrigger.trim()
+                    val exp = newSnippetExpansion.trim()
+                    if (trig.isNotEmpty() && exp.isNotEmpty()) {
+                        onUpdateSettings { s ->
+                            s.copy(voiceSnippets = s.voiceSnippets + VoiceSnippet(trigger = trig, expansion = exp))
+                        }
+                        newSnippetTrigger = ""
+                        newSnippetExpansion = ""
+                    }
+                },
+                enabled = newSnippetTrigger.isNotBlank() && newSnippetExpansion.isNotBlank()
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Добавить шаблон")
+            }
+
+            if (settings.voiceSnippets.isNotEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                for (sn in settings.voiceSnippets) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = sn.enabled,
+                            onCheckedChange = { checked ->
+                                onUpdateSettings { s ->
+                                    s.copy(voiceSnippets = s.voiceSnippets.map {
+                                        if (it.id == sn.id) it.copy(enabled = checked) else it
+                                    })
+                                }
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = sn.trigger,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = sn.expansion,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                        }
+                        IconButton(onClick = {
+                            onUpdateSettings { s ->
+                                s.copy(voiceSnippets = s.voiceSnippets.filterNot { it.id == sn.id })
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Удалить шаблон",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }

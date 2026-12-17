@@ -176,6 +176,29 @@ class MainActivity : ComponentActivity() {
                                 availableLanguages = availableLangs,
                                 onUpdateSettings = { transform ->
                                     app.settingsRepository.updateSettings(transform)
+                                },
+                                onExportDictionary = {
+                                    val jsonText = app.settingsRepository.exportDictionaryJson()
+                                    val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Govorun Dictionary", jsonText))
+                                    Toast.makeText(this@MainActivity, "Словарь скопирован в буфер", Toast.LENGTH_SHORT).show()
+                                },
+                                onImportDictionary = {
+                                    val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val clip = cm?.primaryClip
+                                    val raw = if (clip != null && clip.itemCount > 0) {
+                                        clip.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+                                    } else {
+                                        ""
+                                    }
+                                    if (raw.isBlank()) {
+                                        "В буфере обмена нет JSON словаря."
+                                    } else {
+                                        app.settingsRepository.mergeDictionaryJson(raw).fold(
+                                            onSuccess = { (r, s) -> "Импортировано: +$r слов, +$s шаблонов." },
+                                            onFailure = { "Некорректный формат словаря в буфере." }
+                                        )
+                                    }
                                 }
                             )
 
@@ -208,13 +231,38 @@ class MainActivity : ComponentActivity() {
 
                             3 -> HistoryScreen(
                                 records = history,
+                                retentionDays = settings.historyRetentionDays,
+                                onRetentionChange = { days ->
+                                    app.settingsRepository.updateSettings { it.copy(historyRetentionDays = days) }
+                                },
                                 onCopyText = { text ->
                                     val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
                                     cm?.setPrimaryClip(ClipData.newPlainText("Govorun", text))
                                     Toast.makeText(this@MainActivity, "Скопировано", Toast.LENGTH_SHORT).show()
                                 },
+                                onDeleteRecord = { id ->
+                                    app.settingsRepository.deleteRecord(id)
+                                },
+                                onAddWordToDictionary = { word ->
+                                    app.settingsRepository.updateSettings { s ->
+                                        if (s.replacements.any { it.from.equals(word, ignoreCase = true) }) {
+                                            s
+                                        } else {
+                                            s.copy(
+                                                replacements = s.replacements + ru.sinitsada.govorun.model.ReplacementRule(
+                                                    from = word,
+                                                    to = word
+                                                )
+                                            )
+                                        }
+                                    }
+                                    Toast.makeText(this@MainActivity, "Добавлено в словарь: $word", Toast.LENGTH_SHORT).show()
+                                },
                                 onClearHistory = {
                                     app.settingsRepository.clearHistory()
+                                },
+                                onRestoreHistory = { backup ->
+                                    app.settingsRepository.restoreHistory(backup)
                                 }
                             )
                         }
@@ -275,7 +323,7 @@ class MainActivity : ComponentActivity() {
                     val rec = testRecorder.stop()
                     val s = app.settingsRepository.settings.value
                     val res = app.engine.transcribe(rec.samples, s.languageCode, s.beamWidth)
-                    val out = TextProcessor.apply(res.text, s.replacements, s.appendTrailingSpace)
+                    val out = TextProcessor.process(res.text, s)
                     if (out.isBlank()) {
                         testStatus.value = "Речь не обнаружена"
                     } else {
@@ -299,7 +347,11 @@ class MainActivity : ComponentActivity() {
         } else {
             runCatching {
                 testStatus.value = "Слушаю… Нажмите «Стоп», когда закончите фразу."
-                testRecorder.start()
+                val s = app.settingsRepository.settings.value
+                testRecorder.start(
+                    context = applicationContext,
+                    duckMedia = s.muteMediaWhileRecording
+                )
             }.onFailure {
                 testStatus.value = it.message ?: "Ошибка микрофона"
             }

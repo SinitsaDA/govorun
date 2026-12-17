@@ -15,7 +15,12 @@ final class SettingsUIState: ObservableObject {
     @Published var testText = ""
     @Published var newRuleFrom = ""
     @Published var newRuleTo = ""
+    @Published var newSnippetTrigger = ""
+    @Published var newSnippetExpansion = ""
+    @Published var dictFeedback: String? = nil
+    @Published var dictFeedbackIsError = false
     @Published var historyQuery = ""
+    @Published var clearedHistoryBackup: [DictationRecord]? = nil
     @Published var copiedUpdateCommand = false
     let hotkeyRecorderState = HotkeyRecorderState()
 }
@@ -300,6 +305,8 @@ struct SettingsView: View {
                                     .foregroundStyle(controller.launchAtLoginError == nil ? Color.secondary : Color.orange)
                             }
                         }
+
+                        Toggle("Режим «Полностью офлайн» (отключить сетевые проверки обновлений)", isOn: $store.settings.offlineMode)
                     }
                     .padding(8)
                 }
@@ -526,30 +533,54 @@ struct SettingsView: View {
                     .padding(8)
                 }
 
+                GroupBox("Обработка текста") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Голосовые команды: «новый абзац», «новая строка», «следующий пункт»", isOn: $store.settings.voiceCommandsEnabled)
+                        Toggle("Убирать слова-паразиты («эээ», «ммм», лишние «ну,», «типа,», «короче,»)", isOn: $store.settings.removeFillerWords)
+                        Toggle("Не ставить точку в конце фразы (удобно для мессенджеров)", isOn: $store.settings.stripTrailingPeriod)
+                        Toggle("Добавлять пробел в конце вставленного текста", isOn: $store.settings.appendTrailingSpace)
+
+                        let sampleRaw = "Эээ, привет, новый абзац следующий пункт проверить гитеа."
+                        let sampleOut = TextInserter.processDictatedText(sampleRaw, settings: store.settings).trimmingCharacters(in: .whitespacesAndNewlines)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Пример фразы: «\(sampleRaw)»")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("Результат:\n\(sampleOut)")
+                                .font(.caption)
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .padding(8)
+                }
+
                 GroupBox("Вставка текста и меню") {
                     VStack(alignment: .leading, spacing: 10) {
                         Toggle("Только копировать в буфер обмена (не нажимать ⌘V автоматически)", isOn: $store.settings.copyOnly)
                         Toggle("Возвращать прежнее содержимое буфера обмена после вставки", isOn: $store.settings.restoreClipboard)
                             .disabled(store.settings.copyOnly)
-                        Toggle("Добавлять пробел в конце вставленного текста", isOn: $store.settings.appendTrailingSpace)
                         Toggle("Показывать последние диктовки в выпадающем меню строки состояния", isOn: $store.settings.showHistoryInMenuBar)
                     }
                     .padding(8)
                 }
 
-                GroupBox("Качество распознавания (tinyasr)") {
+                GroupBox("Качество распознавания") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("Ширина поиска (Beam):")
+                            Text("Режим:")
                             Picker("", selection: $store.settings.beamWidth) {
-                                Text("1 — максимально быстро").tag(1)
-                                Text("4 — оптимально (рекомендуется)").tag(4)
+                                Text("Максимальная скорость").tag(1)
+                                Text("Баланс (рекомендуется)").tag(4)
+                                Text("Повышенная точность").tag(8)
                             }
                             .labelsHidden()
                             .frame(maxWidth: 260)
                             Spacer()
                         }
-                        Text("Модель Zipformer2 + Silero VAD работает на 100% локально и автоматически расставляет знаки препинания и заглавные буквы.")
+                        Text("Распознавание и детектор речи работают на 100% локально и автоматически расставляют знаки препинания и заглавные буквы.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -840,58 +871,153 @@ struct SettingsView: View {
         .padding(.vertical, 3)
     }
 
-    // MARK: - Tab 4: Dictionary
+    // MARK: - Tab 4: Dictionary & Snippets
 
     private var dictionaryTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Автоматическая замена слов и терминов после распознавания:")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 8) {
-                TextField("Как распознаётся (напр. гитеа)", text: $uiState.newRuleFrom)
-                    .textFieldStyle(.roundedBorder)
-                Image(systemName: "arrow.right")
-                    .foregroundStyle(.secondary)
-                TextField("На что заменить (напр. Gitea)", text: $uiState.newRuleTo)
-                    .textFieldStyle(.roundedBorder)
-                Button("Добавить") {
-                    let from = uiState.newRuleFrom.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let to = uiState.newRuleTo.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !from.isEmpty, !to.isEmpty else { return }
-                    store.settings.replacements.append(ReplacementRule(from: from, to: to))
-                    uiState.newRuleFrom = ""
-                    uiState.newRuleTo = ""
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Словарь автозамен и голосовые шаблоны")
+                        .font(.headline)
+                    Spacer()
+                    Button("Экспорт в буфер") {
+                        if let json = store.exportDictionaryJSON() {
+                            TextInserter.copyToClipboard(json)
+                            uiState.dictFeedback = "Словарь и шаблоны скопированы в буфер (совместимы с Windows и Android)."
+                            uiState.dictFeedbackIsError = false
+                        }
+                    }
+                    .controlSize(.small)
+                    Button("Импорт из буфера") {
+                        if let raw = TextInserter.readClipboardText() {
+                            switch store.mergeDictionaryJSON(raw) {
+                            case .success(let (r, s)):
+                                uiState.dictFeedback = "Импортировано: +\(r) слов, +\(s) шаблонов."
+                                uiState.dictFeedbackIsError = false
+                            case .failure:
+                                uiState.dictFeedback = "В буфере обмена некорректный JSON словаря."
+                                uiState.dictFeedbackIsError = true
+                            }
+                        } else {
+                            uiState.dictFeedback = "В буфере обмена нет текста словаря."
+                            uiState.dictFeedbackIsError = true
+                        }
+                    }
+                    .controlSize(.small)
                 }
-                .disabled(uiState.newRuleFrom.trimmingCharacters(in: .whitespaces).isEmpty || uiState.newRuleTo.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
 
-            List {
-                ForEach($store.settings.replacements) { $rule in
-                    HStack(spacing: 10) {
-                        Toggle("", isOn: $rule.enabled)
-                            .labelsHidden()
-                        TextField("Из", text: $rule.from)
-                            .textFieldStyle(.plain)
-                        Image(systemName: "arrow.right")
+                if let msg = uiState.dictFeedback {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(uiState.dictFeedbackIsError ? Color.red : Color.green)
+                }
+
+                GroupBox("Словарь автозамен") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            TextField("Услышано (напр. гитеа)", text: $uiState.newRuleFrom)
+                                .textFieldStyle(.roundedBorder)
+                            Image(systemName: "arrow.right")
+                                .foregroundStyle(.secondary)
+                            TextField("Заменить на (напр. Gitea)", text: $uiState.newRuleTo)
+                                .textFieldStyle(.roundedBorder)
+                            Button("Добавить") {
+                                let from = uiState.newRuleFrom.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let to = uiState.newRuleTo.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !from.isEmpty, !to.isEmpty else { return }
+                                store.settings.replacements.append(ReplacementRule(from: from, to: to))
+                                uiState.newRuleFrom = ""
+                                uiState.newRuleTo = ""
+                            }
+                            .disabled(uiState.newRuleFrom.trimmingCharacters(in: .whitespaces).isEmpty || uiState.newRuleTo.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+
+                        ForEach($store.settings.replacements) { $rule in
+                            HStack(spacing: 8) {
+                                Toggle("", isOn: $rule.enabled)
+                                    .labelsHidden()
+                                TextField("Из", text: $rule.from)
+                                    .textFieldStyle(.roundedBorder)
+                                Image(systemName: "arrow.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                TextField("В", text: $rule.to)
+                                    .textFieldStyle(.roundedBorder)
+                                Toggle("без рег.", isOn: $rule.caseInsensitive)
+                                    .font(.caption)
+                                    .toggleStyle(.checkbox)
+                                Button(role: .destructive) {
+                                    store.settings.replacements.removeAll { $0.id == rule.id }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+
+                GroupBox("Голосовые шаблоны (сниппеты)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Произнесите короткую кодовую фразу (напр. «моя почта») — Говорун вставит готовый текст целиком:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        TextField("В", text: $rule.to)
-                            .textFieldStyle(.plain)
-                            .fontWeight(.medium)
-                        Spacer()
-                        Button(role: .destructive) {
-                            store.settings.replacements.removeAll { $0.id == rule.id }
-                        } label: {
-                            Image(systemName: "trash")
-                                .foregroundStyle(.secondary)
+
+                        TextField("Кодовая фраза (напр. моя почта)", text: $uiState.newSnippetTrigger)
+                            .textFieldStyle(.roundedBorder)
+                        TextEditor(text: $uiState.newSnippetExpansion)
+                            .font(.system(size: 12.5))
+                            .frame(height: 54)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
+                            )
+                        Button("Добавить шаблон") {
+                            let trig = uiState.newSnippetTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let exp = uiState.newSnippetExpansion.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trig.isEmpty, !exp.isEmpty else { return }
+                            store.settings.voiceSnippets.append(VoiceSnippet(trigger: trig, expansion: exp))
+                            uiState.newSnippetTrigger = ""
+                            uiState.newSnippetExpansion = ""
                         }
-                        .buttonStyle(.plain)
+                        .controlSize(.small)
+                        .disabled(uiState.newSnippetTrigger.trimmingCharacters(in: .whitespaces).isEmpty || uiState.newSnippetExpansion.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                        ForEach($store.settings.voiceSnippets) { $sn in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Toggle("", isOn: $sn.enabled)
+                                        .labelsHidden()
+                                    TextField("Кодовая фраза", text: $sn.trigger)
+                                        .textFieldStyle(.roundedBorder)
+                                    Toggle("без рег.", isOn: $sn.caseInsensitive)
+                                        .font(.caption)
+                                        .toggleStyle(.checkbox)
+                                    Button(role: .destructive) {
+                                        store.settings.voiceSnippets.removeAll { $0.id == sn.id }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                TextEditor(text: $sn.expansion)
+                                    .font(.system(size: 12))
+                                    .frame(height: 44)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .strokeBorder(Color.secondary.opacity(0.2), lineWidth: 1)
+                                    )
+                            }
+                            .padding(.top, 4)
+                        }
                     }
-                    .padding(.vertical, 2)
+                    .padding(8)
                 }
             }
-            .listStyle(.bordered)
+            .padding(.trailing, 4)
         }
     }
 
@@ -902,10 +1028,41 @@ struct SettingsView: View {
             HStack {
                 TextField("Поиск по истории…", text: $uiState.historyQuery)
                     .textFieldStyle(.roundedBorder)
+
+                Picker("Хранить:", selection: Binding(
+                    get: { store.settings.historyRetentionDays },
+                    set: { newVal in
+                        store.settings.historyRetentionDays = newVal
+                        store.pruneExpiredHistory()
+                    }
+                )) {
+                    Text("Не сохранять").tag(0)
+                    Text("1 день").tag(1)
+                    Text("7 дней").tag(7)
+                    Text("30 дней").tag(30)
+                    Text("Бессрочно").tag(kHistoryRetentionForever)
+                }
+                .frame(width: 170)
+
                 Button("Очистить") {
+                    uiState.clearedHistoryBackup = store.history
                     store.clearHistory()
                 }
                 .disabled(store.history.isEmpty)
+            }
+
+            if let backup = uiState.clearedHistoryBackup {
+                HStack {
+                    Text("История очищена.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Отменить") {
+                        store.restoreHistory(backup)
+                        uiState.clearedHistoryBackup = nil
+                    }
+                    .controlSize(.small)
+                    Spacer()
+                }
             }
 
             if filteredHistory.isEmpty {
@@ -926,13 +1083,25 @@ struct SettingsView: View {
                             .font(.system(size: 13))
                             .textSelection(.enabled)
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             Text(item.createdAt, format: .dateTime.day().month().hour().minute())
                             Text("·")
                             Text(item.language.uppercased())
                             Text("·")
                             Text(String(format: "%.1f с → %d мс", item.audioDurationSec, item.recognitionTimeMs))
                             Spacer()
+                            Button("В словарь") {
+                                let word = item.text
+                                    .split(separator: " ")
+                                    .first
+                                    .map { String($0).trimmingCharacters(in: CharacterSet.alphanumerics.inverted) } ?? item.text
+                                uiState.newRuleFrom = word
+                                uiState.newRuleTo = word
+                                uiState.selectedTab = 3
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
                             Button {
                                 TextInserter.copyToClipboard(item.text)
                             } label: {
@@ -941,6 +1110,14 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+
+                            Button(role: .destructive) {
+                                store.deleteRecord(id: item.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.plain)
                         }
                         .font(.caption)
                         .foregroundStyle(.secondary)

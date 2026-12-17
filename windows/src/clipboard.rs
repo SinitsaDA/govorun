@@ -424,6 +424,22 @@ mod imp {
             InsertOutcome::Pasted
         }
     }
+
+    /// Reads UTF-16 clipboard text (`CF_UNICODETEXT`) if present.
+    pub fn read_clipboard_text() -> Option<String> {
+        if !open_clipboard_retry() {
+            return None;
+        }
+        let bytes = unsafe { read_raw_format(CF_UNICODETEXT) };
+        unsafe { CloseClipboard() };
+        let bytes = bytes?;
+        let u16s: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&w| w != 0)
+            .collect();
+        String::from_utf16(&u16s).ok()
+    }
 }
 
 #[cfg(not(windows))]
@@ -432,6 +448,9 @@ mod imp {
 
     pub fn set_owner_hwnd(_hwnd: isize) {}
     pub fn copy_to_clipboard(_text: &str) {}
+    pub fn read_clipboard_text() -> Option<String> {
+        None
+    }
     pub fn insert_text(_text: &str, copy_only: bool, _restore_clipboard: bool) -> InsertOutcome {
         if copy_only {
             InsertOutcome::CopiedOnly
@@ -441,4 +460,4 @@ mod imp {
     }
 }
 
-pub use imp::{copy_to_clipboard, insert_text, set_owner_hwnd};
+pub use imp::{copy_to_clipboard, insert_text, read_clipboard_text, set_owner_hwnd};

@@ -484,6 +484,8 @@ class GovorunImeService :
                     lowCpu = false
                 )
                 recorder.start(
+                    context = applicationContext,
+                    duckMedia = settings.muteMediaWhileRecording,
                     onChunk = { chunk -> app.engine.pushLiveChunk(chunk) },
                     onAutoStop = {
                         serviceScope.launch {
@@ -518,10 +520,9 @@ class GovorunImeService :
 
                 val res = app.engine.finishLiveSession()
                 val settings = app.settingsRepository.settings.value
-                val processed = TextProcessor.apply(
+                val processed = TextProcessor.process(
                     rawText = res.text,
-                    replacements = settings.replacements,
-                    appendTrailingSpace = settings.appendTrailingSpace
+                    settings = settings
                 )
 
                 if (processed.isBlank()) {

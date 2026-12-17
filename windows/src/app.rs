@@ -8,11 +8,13 @@ use crate::floating_button::{
 };
 use crate::hotkey::{self, HotkeyEvent, HotkeyMonitor, PolledKeyState};
 use crate::hud::HudController;
-use crate::model_manager::{CheckUpdatesOutcome, ModelManager, RemoteTinyAsrModel};
-use crate::replacements::apply_replacements;
+use crate::model_manager::{
+    CheckUpdatesOutcome, ModelManager, RemoteAppRelease, RemoteTinyAsrModel,
+};
+use crate::replacements::process_dictated_text;
 use crate::settings::{
-    DictationRecord, HotkeySpec, HudAnimationStyle, HudPosition, LanguageChoice, ReplacementRule,
-    SettingsStore, StoredSettings, TriggerMode,
+    DictationRecord, HISTORY_RETENTION_FOREVER, HotkeySpec, HudAnimationStyle, HudPosition,
+    LanguageChoice, ReplacementRule, SettingsStore, StoredSettings, TriggerMode, VoiceSnippet,
 };
 use crate::sound::{self, SoundCue};
 use crate::tray::{TrayAction, TrayController};
@@ -74,6 +76,13 @@ pub enum CoreCommand {
     },
     RemoveModel(String),
     ClearHistory,
+    DeleteHistoryItem(uuid::Uuid),
+    RestoreHistory(Vec<DictationRecord>),
+    PasteLastDictation,
+    ToggleFloatingButton,
+    CycleLanguage,
+    ToggleMicTest,
+    StopMicTest,
     ToggleRecordingManual,
     EngineLoaded(Result<LoadedEngineMeta, String>),
     TranscriptionDone {
@@ -108,6 +117,10 @@ pub struct SharedUiState {
     pub model_banner: Option<String>,
     pub last_tray_status: String,
     pub last_tray_recording: bool,
+    pub mic_test_active: bool,
+    pub mic_test_level: f32,
+    pub mic_test_error: Option<String>,
+    pub self_dictation_buffer: Vec<String>,
 }
 
 pub struct GovorunApp {
@@ -119,9 +132,18 @@ pub struct GovorunApp {
     _tray: Option<TrayController>,
     synced_tray_status: String,
     synced_tray_recording: bool,
+    synced_tray_floating: bool,
+    synced_tray_lang: String,
+    synced_tray_has_history: bool,
     active_tab: SettingsTab,
     new_rule_from: String,
     new_rule_to: String,
+    new_snippet_trigger: String,
+    new_snippet_expansion: String,
+    dict_feedback: Option<(String, bool)>,
+    history_search: String,
+    cleared_history_backup: Option<Vec<DictationRecord>>,
+    test_dictation_text: String,
     start_minimized: bool,
     minimized_applied: bool,
     frame_count: u32,
@@ -177,6 +199,10 @@ impl GovorunApp {
             model_banner: None,
             last_tray_status: "загрузка…".into(),
             last_tray_recording: false,
+            mic_test_active: false,
+            mic_test_level: 0.0,
+            mic_test_error: None,
+            self_dictation_buffer: Vec::new(),
         }));
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<CoreCommand>();
@@ -246,9 +272,18 @@ impl GovorunApp {
             _tray: tray,
             synced_tray_status: String::new(),
             synced_tray_recording: false,
+            synced_tray_floating: false,
+            synced_tray_lang: String::new(),
+            synced_tray_has_history: false,
             active_tab: SettingsTab::General,
             new_rule_from: String::new(),
             new_rule_to: String::new(),
+            new_snippet_trigger: String::new(),
+            new_snippet_expansion: String::new(),
+            dict_feedback: None,
+            history_search: String::new(),
+            cleared_history_backup: None,
+            test_dictation_text: String::new(),
             start_minimized,
             minimized_applied: false,
             frame_count: 0,
@@ -288,6 +323,7 @@ impl eframe::App for GovorunApp {
                 let _ = self
                     .cmd_tx
                     .send(CoreCommand::CancelCaptureHotkey("WindowHidden"));
+                let _ = self.cmd_tx.send(CoreCommand::StopMicTest);
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 self.window_visible.store(false, Ordering::SeqCst);
@@ -297,18 +333,35 @@ impl eframe::App for GovorunApp {
         }
 
         // Keep tray status synced even while the Settings window is hidden
-        let tray_pair = self
-            .shared
-            .lock()
-            .ok()
-            .map(|guard| (guard.last_tray_status.clone(), guard.last_tray_recording));
-        if let Some((tray_status, tray_rec)) = tray_pair {
-            if self.synced_tray_status != tray_status || self.synced_tray_recording != tray_rec {
+        let tray_sync = self.shared.lock().ok().map(|guard| {
+            let lang_label = LanguageChoice::choices(&guard.available_languages)
+                .into_iter()
+                .find(|c| c.code == guard.settings.language_code)
+                .map(|c| c.short_title)
+                .unwrap_or_else(|| "Авто".into());
+            (
+                guard.last_tray_status.clone(),
+                guard.last_tray_recording,
+                guard.settings.floating_button_enabled,
+                lang_label,
+                !guard.history.is_empty(),
+            )
+        });
+        if let Some((tray_status, tray_rec, tray_float, tray_lang, tray_hist)) = tray_sync {
+            if self.synced_tray_status != tray_status
+                || self.synced_tray_recording != tray_rec
+                || self.synced_tray_floating != tray_float
+                || self.synced_tray_lang != tray_lang
+                || self.synced_tray_has_history != tray_hist
+            {
                 if let Some(tray) = &self._tray {
-                    tray.set_status(&tray_status, tray_rec);
+                    tray.set_status(&tray_status, tray_rec, tray_float, &tray_lang, tray_hist);
                 }
                 self.synced_tray_status = tray_status;
                 self.synced_tray_recording = tray_rec;
+                self.synced_tray_floating = tray_float;
+                self.synced_tray_lang = tray_lang;
+                self.synced_tray_has_history = tray_hist;
             }
         }
 
@@ -319,11 +372,25 @@ impl eframe::App for GovorunApp {
         }
 
         let snap = {
-            let Ok(guard) = self.shared.lock() else {
+            let Ok(mut guard) = self.shared.lock() else {
                 return;
             };
+            if !guard.self_dictation_buffer.is_empty() {
+                for chunk in guard.self_dictation_buffer.drain(..) {
+                    if !self.test_dictation_text.is_empty()
+                        && !self.test_dictation_text.ends_with([' ', '\n'])
+                    {
+                        self.test_dictation_text.push(' ');
+                    }
+                    self.test_dictation_text.push_str(chunk.trim());
+                }
+            }
             UiSnapshot::from(&*guard)
         };
+
+        if snap.mic_test_active {
+            ctx.request_repaint_after(Duration::from_millis(40));
+        }
 
         // Sync manual hotkey builder fields whenever stored hotkey changes externally
         if self.manual_synced_hotkey.as_ref() != Some(&snap.settings.hotkey) {
@@ -528,6 +595,42 @@ impl eframe::App for GovorunApp {
                         }
                     });
                 });
+
+                if let Some(rel) = snap
+                    .latest_app_release
+                    .as_ref()
+                    .filter(|r| r.is_update_available())
+                {
+                    ui.add_space(6.0);
+                    egui::Frame::NONE
+                        .fill(egui::Color32::from_rgb(23, 46, 78))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Доступна новая версия Говоруна v{}!",
+                                        rel.version
+                                    ))
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(147, 197, 253)),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let target_url = rel
+                                            .setup_url
+                                            .as_deref()
+                                            .unwrap_or(&rel.html_url);
+                                        if ui.button("Скачать обновление").clicked() {
+                                            open_external_url(target_url);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                }
             });
 
         // Left navigation sidebar
@@ -541,10 +644,10 @@ impl eframe::App for GovorunApp {
             )
             .show(ctx, |ui| {
                 let tabs = [
-                    (SettingsTab::General, "Общие"),
-                    (SettingsTab::AudioInput, "Звук и ввод"),
-                    (SettingsTab::Hud, "Индикатор"),
-                    (SettingsTab::Models, "Модели"),
+                    (SettingsTab::General, "Диктовка"),
+                    (SettingsTab::AudioInput, "Звук и текст"),
+                    (SettingsTab::Hud, "Внешний вид"),
+                    (SettingsTab::Models, "Языки"),
                     (SettingsTab::Dictionary, "Словарь"),
                     (SettingsTab::History, "История"),
                 ];
@@ -784,36 +887,67 @@ impl GovorunApp {
                 .iter()
                 .find(|c| c.code == settings.language_code)
                 .map(|c| c.title.as_str())
-                .unwrap_or("Русский");
+                .unwrap_or("Выберите язык");
 
-            egui::ComboBox::from_label(format!(
-                "Активная модель: {}",
-                settings.active_model_id
-            ))
-            .width(260.0)
-            .selected_text(current_title)
-            .show_ui(ui, |ui| {
-                for choice in &choices {
-                    if ui
-                        .selectable_value(
-                            &mut settings.language_code,
-                            choice.code.clone(),
-                            &choice.title,
-                        )
-                        .changed()
-                    {
-                        changed = true;
+            egui::ComboBox::from_label("Язык речи")
+                .width(280.0)
+                .selected_text(current_title)
+                .show_ui(ui, |ui| {
+                    for choice in &choices {
+                        if ui
+                            .selectable_value(
+                                &mut settings.language_code,
+                                choice.code.clone(),
+                                &choice.title,
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
                     }
-                }
-            });
+                });
         });
 
         ui.add_space(12.0);
-        section_title(ui, "Система");
+        section_title(ui, "Проверка диктовки");
+        card_frame(ui, |ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "Нажмите {} (или плавающую кнопку / «Диктовать» сверху) и скажите фразу — текст появится ниже:",
+                    settings.hotkey.display_name()
+                ))
+                .size(12.0)
+                .color(egui::Color32::from_rgb(145, 155, 175)),
+            );
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.test_dictation_text)
+                    .hint_text("Здесь появится проверочный текст диктовки…")
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if !self.test_dictation_text.is_empty() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Копировать").clicked() {
+                        clipboard::copy_to_clipboard(&self.test_dictation_text);
+                    }
+                    if ui.button("Очистить").clicked() {
+                        self.test_dictation_text.clear();
+                    }
+                });
+            }
+        });
+
+        ui.add_space(12.0);
+        section_title(ui, "Система и приватность");
         card_frame(ui, |ui| {
             let mut autostart_val = snap.launch_at_login;
             if ui
-                .checkbox(&mut autostart_val, "Запускать Говорун при входе в Windows (свёрнуто в трей)")
+                .checkbox(
+                    &mut autostart_val,
+                    "Запускать Говорун при входе в Windows (свёрнуто в трей)",
+                )
                 .changed()
             {
                 let _ = self.cmd_tx.send(CoreCommand::SetLaunchAtLogin(autostart_val));
@@ -828,74 +962,89 @@ impl GovorunApp {
 
             if ui
                 .checkbox(
-                    &mut settings.auto_check_updates,
-                    "Автоматически проверять обновления моделей (раз в сутки)",
+                    &mut settings.offline_mode,
+                    "Режим «Полностью офлайн» (отключить любые сетевые проверки обновлений)",
                 )
                 .changed()
             {
                 changed = true;
             }
 
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(format!(
-                    "Движок tinyasr v{} • Сборка: {} • Данные: {}",
-                    TinyAsrEngine::library_version(),
-                    autostart::arch_label(),
-                    crate::settings::app_data_dir().display()
-                ))
-                .size(11.5)
-                .color(egui::Color32::from_rgb(130, 140, 160)),
-            );
+            ui.add_enabled_ui(!settings.offline_mode, |ui| {
+                if ui
+                    .checkbox(
+                        &mut settings.auto_check_updates,
+                        "Автоматически проверять обновления программы и языков (раз в сутки)",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
         });
 
-        ui.add_space(12.0);
-        section_title(ui, "Диагностика");
+        ui.add_space(10.0);
         card_frame(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Копировать лог").clicked() {
-                    let lines = diag::recent_lines().join("\r\n");
-                    clipboard::copy_to_clipboard(&lines);
-                }
-                #[cfg(windows)]
-                if ui.button("Открыть папку лога").clicked() {
-                    let p = diag::log_path();
-                    let _ = std::process::Command::new("explorer.exe")
-                        .arg(format!("/select,{}", p.display()))
-                        .spawn();
-                }
-                ui.label(
-                    egui::RichText::new(
-                        "Подсказка: в окнах, запущенных от имени Администратора, Windows блокирует вставку без прав админа.",
-                    )
-                    .size(11.0)
-                    .color(egui::Color32::from_rgb(135, 145, 165)),
-                );
-            });
-            ui.add_space(6.0);
-            let lines = diag::recent_lines();
-            let tail: String = lines
-                .iter()
-                .rev()
-                .take(12)
-                .rev()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n");
-            egui::ScrollArea::vertical()
-                .id_salt("diag_log_scroll")
-                .max_height(110.0)
+            egui::CollapsingHeader::new("Для специалистов (диагностика и лог)")
+                .default_open(false)
                 .show(ui, |ui| {
                     ui.label(
-                        egui::RichText::new(if tail.is_empty() {
-                            "Лог пока пуст"
-                        } else {
-                            &tail
-                        })
-                        .monospace()
-                        .size(11.0)
-                        .color(egui::Color32::from_rgb(165, 180, 200)),
+                        egui::RichText::new(format!(
+                            "Движок tinyasr v{} • Сборка: {} • Модель: {} • Данные: {}",
+                            TinyAsrEngine::library_version(),
+                            autostart::arch_label(),
+                            settings.active_model_id,
+                            crate::settings::app_data_dir().display()
+                        ))
+                        .size(11.5)
+                        .color(egui::Color32::from_rgb(130, 140, 160)),
                     );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Копировать лог").clicked() {
+                            let lines = diag::recent_lines().join("\r\n");
+                            clipboard::copy_to_clipboard(&lines);
+                        }
+                        #[cfg(windows)]
+                        if ui.button("Открыть папку лога").clicked() {
+                            let p = diag::log_path();
+                            let _ = std::process::Command::new("explorer.exe")
+                                .arg(format!("/select,{}", p.display()))
+                                .spawn();
+                        }
+                    });
+                    ui.label(
+                        egui::RichText::new(
+                            "Подсказка: в окнах, запущенных от имени Администратора, Windows блокирует вставку без прав админа — текст остаётся в буфере обмена.",
+                        )
+                        .size(11.0)
+                        .color(egui::Color32::from_rgb(135, 145, 165)),
+                    );
+                    ui.add_space(6.0);
+                    let lines = diag::recent_lines();
+                    let tail: String = lines
+                        .iter()
+                        .rev()
+                        .take(12)
+                        .rev()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    egui::ScrollArea::vertical()
+                        .id_salt("diag_log_scroll")
+                        .max_height(110.0)
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(if tail.is_empty() {
+                                    "Лог пока пуст"
+                                } else {
+                                    &tail
+                                })
+                                .monospace()
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(165, 180, 200)),
+                            );
+                        });
                 });
         });
 
@@ -908,7 +1057,7 @@ impl GovorunApp {
         let mut settings = snap.settings.clone();
         let mut changed = false;
 
-        section_title(ui, "Микрофон");
+        section_title(ui, "Микрофон и проверка громкости");
         card_frame(ui, |ui| {
             ui.horizontal(|ui| {
                 let selected_label = if settings.preferred_mic_name.is_empty() {
@@ -950,9 +1099,52 @@ impl GovorunApp {
                 }
             });
 
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let can_test = snap.phase == DictationPhase::Idle || snap.mic_test_active;
+                let btn_label = if snap.mic_test_active {
+                    "Остановить тест микрофона"
+                } else {
+                    "Проверить микрофон"
+                };
+                if ui
+                    .add_enabled(can_test, egui::Button::new(btn_label))
+                    .clicked()
+                {
+                    let _ = self.cmd_tx.send(CoreCommand::ToggleMicTest);
+                }
+
+                if snap.mic_test_active {
+                    let lvl = snap.mic_test_level.clamp(0.0, 1.0);
+                    let (hint, color) = if lvl < 0.06 {
+                        ("Тихо — скажите пару слов", egui::Color32::from_rgb(148, 163, 184))
+                    } else if lvl < 0.85 {
+                        ("Отличный уровень!", egui::Color32::from_rgb(56, 211, 159))
+                    } else {
+                        ("Слишком громко", egui::Color32::from_rgb(251, 146, 60))
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(lvl)
+                            .desired_width(160.0)
+                            .fill(color),
+                    );
+                    ui.label(egui::RichText::new(hint).size(12.0).color(color));
+                }
+            });
+            if let Some(err) = &snap.mic_test_error {
+                ui.label(
+                    egui::RichText::new(err)
+                        .size(12.0)
+                        .color(egui::Color32::from_rgb(248, 113, 113)),
+                );
+            }
+
             ui.add_space(6.0);
             if ui
-                .checkbox(&mut settings.play_sounds, "Звуковые сигналы начала, завершения и отмены")
+                .checkbox(
+                    &mut settings.play_sounds,
+                    "Звуковые сигналы начала, завершения и отмены",
+                )
                 .changed()
             {
                 changed = true;
@@ -960,12 +1152,12 @@ impl GovorunApp {
         });
 
         ui.add_space(12.0);
-        section_title(ui, "Вставка текста и точность");
+        section_title(ui, "Обработка текста");
         card_frame(ui, |ui| {
             if ui
                 .checkbox(
-                    &mut settings.copy_only,
-                    "Только копировать в буфер обмена (не нажимать Ctrl+V)",
+                    &mut settings.voice_commands_enabled,
+                    "Голосовые команды: «новый абзац», «новая строка», «следующий пункт»",
                 )
                 .changed()
             {
@@ -973,8 +1165,17 @@ impl GovorunApp {
             }
             if ui
                 .checkbox(
-                    &mut settings.restore_clipboard,
-                    "Возвращать прежнее содержимое буфера обмена после вставки",
+                    &mut settings.remove_filler_words,
+                    "Убирать слова-паразиты («эээ», «ммм», лишние «ну,», «типа,», «короче,»)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut settings.strip_trailing_period,
+                    "Не ставить точку в конце фразы (удобно для мессенджеров)",
                 )
                 .changed()
             {
@@ -990,20 +1191,79 @@ impl GovorunApp {
                 changed = true;
             }
 
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label("Точность распознавания (beam):");
-                let mut beam = settings.beam_width as i32;
-                if ui.add(egui::Slider::new(&mut beam, 1..=8)).changed() {
-                    settings.beam_width = beam as usize;
+            ui.add_space(6.0);
+            let sample_raw = "Эээ, привет, новый абзац следующий пункт проверить гитеа.";
+            let sample_out = process_dictated_text(sample_raw, &settings);
+            egui::Frame::NONE
+                .fill(egui::Color32::from_rgb(17, 21, 30))
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("Пример фразы: «{sample_raw}»"))
+                            .size(11.5)
+                            .color(egui::Color32::from_rgb(140, 150, 170)),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("Результат:\n{}", sample_out.trim()))
+                            .size(12.0)
+                            .color(egui::Color32::from_rgb(186, 230, 253)),
+                    );
+                });
+        });
+
+        ui.add_space(12.0);
+        section_title(ui, "Вставка текста и качество распознавания");
+        card_frame(ui, |ui| {
+            if ui
+                .checkbox(
+                    &mut settings.copy_only,
+                    "Только копировать в буфер обмена (не нажимать Ctrl+V)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_enabled_ui(!settings.copy_only, |ui| {
+                if ui
+                    .checkbox(
+                        &mut settings.restore_clipboard,
+                        "Возвращать прежнее содержимое буфера обмена после вставки",
+                    )
+                    .changed()
+                {
                     changed = true;
                 }
             });
-            ui.label(
-                egui::RichText::new("1 — максимально быстро, 4 — рекомендуемый баланс, 8 — максимальная точность.")
-                    .size(11.5)
-                    .color(egui::Color32::from_rgb(140, 150, 170)),
-            );
+            if settings.copy_only {
+                ui.label(
+                    egui::RichText::new("Возврат буфера отключён, пока включён режим «Только копировать».")
+                        .size(11.0)
+                        .color(egui::Color32::from_rgb(140, 150, 170)),
+                );
+            }
+
+            ui.add_space(8.0);
+            ui.label("Качество распознавания:");
+            ui.horizontal(|ui| {
+                for (val, label) in [
+                    (1usize, "Максимальная скорость"),
+                    (4usize, "Баланс (рекомендуется)"),
+                    (8usize, "Повышенная точность"),
+                ] {
+                    let selected = if val == 1 {
+                        settings.beam_width <= 2
+                    } else if val == 4 {
+                        settings.beam_width > 2 && settings.beam_width <= 6
+                    } else {
+                        settings.beam_width > 6
+                    };
+                    if ui.selectable_label(selected, label).clicked() {
+                        settings.beam_width = val;
+                        changed = true;
+                    }
+                }
+            });
         });
 
         if changed {
@@ -1015,7 +1275,7 @@ impl GovorunApp {
         let mut settings = snap.settings.clone();
         let mut changed = false;
 
-        section_title(ui, "Плавающий индикатор записи (HUD)");
+        section_title(ui, "Индикатор записи");
         card_frame(ui, |ui| {
             ui.label("Расположение на экране:");
             ui.horizontal(|ui| {
@@ -1094,12 +1354,14 @@ impl GovorunApp {
     }
 
     fn render_models_tab(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
-        section_title(ui, "Модели речи (dkaraush/tinyasr)");
+        section_title(ui, "Языковые пакеты и обновления");
         card_frame(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
-                        !snap.is_checking_updates && snap.downloading_model_id.is_none(),
+                        !snap.is_checking_updates
+                            && snap.downloading_model_id.is_none()
+                            && !snap.settings.offline_mode,
                         egui::Button::new(if snap.is_checking_updates {
                             "Проверка…"
                         } else {
@@ -1111,10 +1373,19 @@ impl GovorunApp {
                     let _ = self.cmd_tx.send(CoreCommand::CheckUpdates);
                 }
 
-                if ui.button("Перезагрузить текущую модель").clicked() {
+                if ui.button("Перезагрузить текущий язык").clicked() {
                     let _ = self.cmd_tx.send(CoreCommand::ReloadEngine);
                 }
             });
+
+            if snap.settings.offline_mode {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Включён режим «Полностью офлайн» — загрузка обновлений отключена.")
+                        .size(12.0)
+                        .color(egui::Color32::from_rgb(251, 191, 36)),
+                );
+            }
 
             if let Some(banner) = &snap.model_banner {
                 ui.add_space(6.0);
@@ -1132,7 +1403,7 @@ impl GovorunApp {
             }
             if let Some(dl_id) = &snap.downloading_model_id {
                 ui.add_space(6.0);
-                ui.label(format!("Загрузка и проверка SHA-1 для «{dl_id}»…"));
+                ui.label(format!("Загрузка и проверка файла «{dl_id}»…"));
                 ui.add(egui::ProgressBar::new(snap.download_progress).show_percentage());
             }
 
@@ -1140,12 +1411,9 @@ impl GovorunApp {
                 ui.add_space(6.0);
                 let short_sha: String = eng.latest_commit.chars().take(7).collect();
                 let msg = if eng.has_engine_update() {
-                    format!(
-                        "Доступно обновление движка tinyasr ({short_sha}): {}",
-                        eng.latest_message
-                    )
+                    format!("Доступно обновление распознавания ({short_sha}).")
                 } else {
-                    format!("Движок tinyasr актуален ({short_sha}).")
+                    format!("Модуль распознавания актуален ({short_sha}).")
                 };
                 ui.label(
                     egui::RichText::new(msg)
@@ -1162,7 +1430,7 @@ impl GovorunApp {
         ui.add_space(10.0);
 
         // Installed models
-        section_title(ui, "Установленные модели");
+        section_title(ui, "Установленные языки");
         card_frame(ui, |ui| {
             for info in &snap.installed_models {
                 ui.horizontal(|ui| {
@@ -1178,7 +1446,7 @@ impl GovorunApp {
                     );
                     if is_active {
                         ui.label(
-                            egui::RichText::new("(активна)")
+                            egui::RichText::new("(активен)")
                                 .size(12.0)
                                 .color(egui::Color32::from_rgb(56, 211, 159)),
                         );
@@ -1201,7 +1469,7 @@ impl GovorunApp {
             if let Some(vad) = &snap.remote_vad {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("Silero VAD (детектор речи)");
+                    ui.label("Детектор речи (определение пауз)");
                     ui.label(
                         egui::RichText::new(vad.human_size())
                             .size(12.0)
@@ -1209,13 +1477,13 @@ impl GovorunApp {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if snap.has_vad_update {
-                            "Обновить VAD"
+                            "Обновить"
                         } else {
-                            "Переустановить VAD"
+                            "Переустановить"
                         };
                         if ui
                             .add_enabled(
-                                snap.downloading_model_id.is_none(),
+                                snap.downloading_model_id.is_none() && !snap.settings.offline_mode,
                                 egui::Button::new(label),
                             )
                             .clicked()
@@ -1232,7 +1500,7 @@ impl GovorunApp {
 
         if !snap.remote_models.is_empty() {
             ui.add_space(10.0);
-            section_title(ui, "Каталог моделей GitHub");
+            section_title(ui, "Доступные языки");
             card_frame(ui, |ui| {
                 for remote in &snap.remote_models {
                     let installed = snap.installed_models.iter().any(|m| m.id == remote.id);
@@ -1240,19 +1508,20 @@ impl GovorunApp {
 
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(&remote.id).strong());
+                            ui.label(egui::RichText::new(remote.human_description()).strong());
                             ui.label(
                                 egui::RichText::new(format!(
                                     "{} • {}",
-                                    remote.human_description(),
-                                    remote.human_size()
+                                    remote.human_size(),
+                                    remote.id
                                 ))
                                 .size(11.5)
                                 .color(egui::Color32::from_rgb(145, 155, 175)),
                             );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let busy = snap.downloading_model_id.is_some();
+                            let busy =
+                                snap.downloading_model_id.is_some() || snap.settings.offline_mode;
                             if has_upd {
                                 if ui.add_enabled(!busy, egui::Button::new("Обновить")).clicked() {
                                     let _ = self.cmd_tx.send(CoreCommand::DownloadModel {
@@ -1269,7 +1538,7 @@ impl GovorunApp {
                                 }
                             } else {
                                 ui.label(
-                                    egui::RichText::new("Установлена")
+                                    egui::RichText::new("Установлен")
                                         .size(12.0)
                                         .color(egui::Color32::from_rgb(56, 211, 159)),
                                 );
@@ -1286,19 +1555,67 @@ impl GovorunApp {
         let mut settings = snap.settings.clone();
         let mut changed = false;
 
-        section_title(ui, "Словарь автозамен");
+        ui.horizontal(|ui| {
+            section_title(ui, "Словарь автозамен");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Импорт из буфера").clicked() {
+                    match clipboard::read_clipboard_text() {
+                        Some(raw) => match settings.merge_dictionary_json(&raw) {
+                            Ok((r, s)) => {
+                                changed = true;
+                                self.dict_feedback = Some((
+                                    format!("Импортировано: +{r} слов, +{s} шаблонов."),
+                                    false,
+                                ));
+                            }
+                            Err(e) => self.dict_feedback = Some((e, true)),
+                        },
+                        None => {
+                            self.dict_feedback =
+                                Some(("В буфере обмена нет текста словаря (JSON).".into(), true));
+                        }
+                    }
+                }
+                if ui.button("Экспорт в буфер").clicked() {
+                    match settings.export_dictionary_json() {
+                        Ok(json) => {
+                            clipboard::copy_to_clipboard(&json);
+                            self.dict_feedback = Some((
+                                "Словарь и шаблоны скопированы в буфер (можно вставить на Mac или Android).".into(),
+                                false,
+                            ));
+                        }
+                        Err(e) => self.dict_feedback = Some((e, true)),
+                    }
+                }
+            });
+        });
+
+        if let Some((msg, is_err)) = &self.dict_feedback {
+            ui.label(
+                egui::RichText::new(msg)
+                    .size(12.0)
+                    .color(if *is_err {
+                        egui::Color32::from_rgb(248, 113, 113)
+                    } else {
+                        egui::Color32::from_rgb(56, 211, 159)
+                    }),
+            );
+            ui.add_space(4.0);
+        }
+
         card_frame(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_rule_from)
-                        .hint_text("Что заменить (напр. гитеа)")
-                        .desired_width(180.0),
+                        .hint_text("Услышано (напр. гитеа)")
+                        .desired_width(175.0),
                 );
                 ui.label("→");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_rule_to)
-                        .hint_text("На что (напр. Gitea)")
-                        .desired_width(180.0),
+                        .hint_text("Заменить на (напр. Gitea)")
+                        .desired_width(175.0),
                 );
                 if ui.button("Добавить").clicked() {
                     let from = self.new_rule_from.trim();
@@ -1307,6 +1624,7 @@ impl GovorunApp {
                         settings.replacements.push(ReplacementRule::new(from, to));
                         self.new_rule_from.clear();
                         self.new_rule_to.clear();
+                        self.dict_feedback = None;
                         changed = true;
                     }
                 }
@@ -1317,26 +1635,35 @@ impl GovorunApp {
 
             let mut delete_idx: Option<usize> = None;
             for (idx, rule) in settings.replacements.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut rule.enabled, "").changed() {
-                        changed = true;
-                    }
-                    ui.label(egui::RichText::new(&rule.from).strong());
-                    ui.label("→");
-                    ui.label(
-                        egui::RichText::new(&rule.to)
-                            .color(egui::Color32::from_rgb(125, 211, 252)),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Удалить").clicked() {
-                            delete_idx = Some(idx);
+                ui.push_id(rule.id, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut rule.enabled, "").changed() {
+                            changed = true;
                         }
                         if ui
-                            .checkbox(&mut rule.case_insensitive, "без регистра")
+                            .add(egui::TextEdit::singleline(&mut rule.from).desired_width(135.0))
                             .changed()
                         {
                             changed = true;
                         }
+                        ui.label("→");
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut rule.to).desired_width(135.0))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Удалить").clicked() {
+                                delete_idx = Some(idx);
+                            }
+                            if ui
+                                .checkbox(&mut rule.case_insensitive, "без регистра")
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
                     });
                 });
             }
@@ -1346,35 +1673,212 @@ impl GovorunApp {
             }
         });
 
+        ui.add_space(12.0);
+        section_title(ui, "Голосовые шаблоны (сниппеты)");
+        card_frame(ui, |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Произнесите короткую кодовую фразу (например «моя почта» или «реквизиты») — Говорун вставит готовый текст целиком.",
+                )
+                .size(12.0)
+                .color(egui::Color32::from_rgb(145, 155, 175)),
+            );
+            ui.add_space(6.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_snippet_trigger)
+                    .hint_text("Кодовая фраза (напр. моя почта)")
+                    .desired_width(240.0),
+            );
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.new_snippet_expansion)
+                    .hint_text("Текст, который нужно вставить (поддерживаются переносы строк)…")
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+            if ui.button("Добавить шаблон").clicked() {
+                let trig = self.new_snippet_trigger.trim();
+                let exp = self.new_snippet_expansion.trim();
+                if !trig.is_empty() && !exp.is_empty() {
+                    settings.voice_snippets.push(VoiceSnippet::new(trig, exp));
+                    self.new_snippet_trigger.clear();
+                    self.new_snippet_expansion.clear();
+                    changed = true;
+                }
+            }
+
+            if !settings.voice_snippets.is_empty() {
+                ui.add_space(8.0);
+                ui.separator();
+                let mut del_sn: Option<usize> = None;
+                for (idx, sn) in settings.voice_snippets.iter_mut().enumerate() {
+                    ui.push_id(sn.id, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut sn.enabled, "").changed() {
+                                changed = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut sn.trigger)
+                                        .desired_width(180.0),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Удалить").clicked() {
+                                    del_sn = Some(idx);
+                                }
+                                if ui
+                                    .checkbox(&mut sn.case_insensitive, "без регистра")
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                        });
+                        if ui
+                            .add(
+                                egui::TextEdit::multiline(&mut sn.expansion)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.add_space(6.0);
+                    });
+                }
+                if let Some(i) = del_sn {
+                    settings.voice_snippets.remove(i);
+                    changed = true;
+                }
+            }
+        });
+
         if changed {
             let _ = self.cmd_tx.send(CoreCommand::ApplySettings(settings));
         }
     }
 
     fn render_history_tab(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
+        let mut settings = snap.settings.clone();
+        let mut settings_changed = false;
+
         ui.horizontal(|ui| {
             section_title(ui, &format!("История диктовок ({})", snap.history.len()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(!snap.history.is_empty(), egui::Button::new("Очистить историю"))
+                    .add_enabled(!snap.history.is_empty(), egui::Button::new("Очистить"))
                     .clicked()
                 {
+                    self.cleared_history_backup = Some(snap.history.clone());
                     let _ = self.cmd_tx.send(CoreCommand::ClearHistory);
+                }
+                if !snap.history.is_empty() && ui.button("Вставить последнюю").clicked() {
+                    let _ = self.cmd_tx.send(CoreCommand::PasteLastDictation);
                 }
             });
         });
 
-        if snap.history.is_empty() {
+        card_frame(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.history_search)
+                        .hint_text("Поиск по истории…")
+                        .desired_width(220.0),
+                );
+                if !self.history_search.is_empty() && ui.button("✕").clicked() {
+                    self.history_search.clear();
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let ret_label = match settings.history_retention_days {
+                        0 => "Не сохранять",
+                        1 => "1 день",
+                        7 => "7 дней",
+                        30 => "30 дней",
+                        _ => "Бессрочно",
+                    };
+                    egui::ComboBox::from_id_salt("history_retention_combo")
+                        .width(120.0)
+                        .selected_text(ret_label)
+                        .show_ui(ui, |ui| {
+                            for (days, lbl) in [
+                                (0u32, "Не сохранять"),
+                                (1, "1 день"),
+                                (7, "7 дней"),
+                                (30, "30 дней"),
+                                (HISTORY_RETENTION_FOREVER, "Бессрочно"),
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut settings.history_retention_days,
+                                        days,
+                                        lbl,
+                                    )
+                                    .changed()
+                                {
+                                    settings_changed = true;
+                                }
+                            }
+                        });
+                    ui.label(
+                        egui::RichText::new("Хранить:")
+                            .size(12.0)
+                            .color(egui::Color32::from_rgb(145, 155, 175)),
+                    );
+                });
+            });
+        });
+
+        if settings_changed {
+            let _ = self.cmd_tx.send(CoreCommand::ApplySettings(settings));
+        }
+
+        if let Some(backup) = self.cleared_history_backup.clone() {
+            ui.add_space(6.0);
+            card_frame(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("История очищена.");
+                    if ui.button("Отменить очистку").clicked() {
+                        let _ = self.cmd_tx.send(CoreCommand::RestoreHistory(backup));
+                        self.cleared_history_backup = None;
+                    }
+                    if ui.button("Скрыть").clicked() {
+                        self.cleared_history_backup = None;
+                    }
+                });
+            });
+        }
+
+        ui.add_space(8.0);
+
+        let query = self.history_search.trim().to_lowercase();
+        let filtered: Vec<&DictationRecord> = snap
+            .history
+            .iter()
+            .filter(|rec| query.is_empty() || rec.text.to_lowercase().contains(&query))
+            .collect();
+
+        if filtered.is_empty() {
             card_frame(ui, |ui| {
                 ui.label(
-                    egui::RichText::new("История пока пуста. Нажмите горячую клавишу и продиктуйте фразу.")
-                        .color(egui::Color32::from_rgb(145, 155, 175)),
+                    egui::RichText::new(if snap.history.is_empty() {
+                        "История пока пуста. Нажмите горячую клавишу или плавающую кнопку и продиктуйте фразу."
+                    } else {
+                        "По вашему запросу ничего не найдено."
+                    })
+                    .color(egui::Color32::from_rgb(145, 155, 175)),
                 );
             });
             return;
         }
 
-        for rec in &snap.history {
+        for rec in filtered {
             card_frame(ui, |ui| {
                 ui.horizontal(|ui| {
                     let ts = rec
@@ -1393,6 +1897,20 @@ impl GovorunApp {
                         .color(egui::Color32::from_rgb(140, 150, 170)),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Удалить").clicked() {
+                            let _ = self.cmd_tx.send(CoreCommand::DeleteHistoryItem(rec.id));
+                        }
+                        if ui.button("В словарь").clicked() {
+                            let first_word = rec
+                                .text
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or(&rec.text)
+                                .trim_matches(|c: char| !c.is_alphanumeric());
+                            self.new_rule_from = first_word.to_string();
+                            self.new_rule_to = first_word.to_string();
+                            self.active_tab = SettingsTab::Dictionary;
+                        }
                         if ui.button("Копировать").clicked() {
                             clipboard::copy_to_clipboard(&rec.text);
                         }
@@ -1426,9 +1944,13 @@ struct UiSnapshot {
     remote_models: Vec<RemoteTinyAsrModel>,
     remote_vad: Option<RemoteTinyAsrModel>,
     engine_status: Option<crate::model_manager::RemoteEngineStatus>,
+    latest_app_release: Option<RemoteAppRelease>,
     has_vad_update: bool,
     has_any_update: bool,
     updatable_model_ids: Vec<String>,
+    mic_test_active: bool,
+    mic_test_level: f32,
+    mic_test_error: Option<String>,
 }
 
 impl From<&SharedUiState> for UiSnapshot {
@@ -1440,6 +1962,11 @@ impl From<&SharedUiState> for UiSnapshot {
             .filter(|id| s.model_manager.has_update_for(id))
             .cloned()
             .collect();
+        let has_app_upd = s
+            .model_manager
+            .latest_app_release
+            .as_ref()
+            .is_some_and(|r| r.is_update_available());
         Self {
             phase: s.phase.clone(),
             status_message: s.status_message.clone(),
@@ -1460,9 +1987,13 @@ impl From<&SharedUiState> for UiSnapshot {
             remote_models: s.model_manager.remote_models.clone(),
             remote_vad: s.model_manager.remote_vad.clone(),
             engine_status: s.model_manager.engine_status.clone(),
+            latest_app_release: s.model_manager.latest_app_release.clone(),
             has_vad_update: s.model_manager.has_vad_update(),
-            has_any_update: s.model_manager.has_any_update(),
+            has_any_update: s.model_manager.has_any_update() || has_app_upd,
             updatable_model_ids,
+            mic_test_active: s.mic_test_active,
+            mic_test_level: s.mic_test_level,
+            mic_test_error: s.mic_test_error.clone(),
         }
     }
 }
@@ -1514,11 +2045,15 @@ fn spawn_core_worker(
                 },
             );
 
-            // Trigger initial model load + optional update check
+            // Trigger initial model load + optional update check (skipped in offline mode)
             let _ = cmd_tx.send(CoreCommand::ReloadEngine);
             let should_auto = shared
                 .lock()
-                .map(|s| s.settings.auto_check_updates && s.model_manager.should_auto_check())
+                .map(|s| {
+                    !s.settings.offline_mode
+                        && s.settings.auto_check_updates
+                        && s.model_manager.should_auto_check()
+                })
                 .unwrap_or(false);
             if should_auto {
                 let _ = cmd_tx.send(CoreCommand::CheckUpdates);
@@ -1602,6 +2137,13 @@ fn spawn_core_worker(
                                    win_vis: &Arc<AtomicBool>| {
                 if *phase != DictationPhase::Idle {
                     return;
+                }
+                if let Ok(mut st) = shared.lock() {
+                    if st.mic_test_active {
+                        recorder.stop_and_discard();
+                        st.mic_test_active = false;
+                        st.mic_test_level = 0.0;
+                    }
                 }
                 if cfg.play_sounds {
                     sound::play(SoundCue::Start);
@@ -1729,6 +2271,120 @@ fn spawn_core_worker(
                         break;
                     }
                     CoreCommand::Tray(TrayAction::ShowSettings) => {}
+                    CoreCommand::Tray(TrayAction::PasteLastDictation)
+                    | CoreCommand::PasteLastDictation => {
+                        if let Some(last) = store.history.first() {
+                            let mut text = last.text.clone();
+                            if store.settings.append_trailing_space && !text.ends_with('\n') {
+                                text.push(' ');
+                            }
+                            let outcome = clipboard::insert_text(
+                                &text,
+                                store.settings.copy_only,
+                                store.settings.restore_clipboard,
+                            );
+                            let msg = match outcome {
+                                InsertOutcome::Pasted => "Последняя диктовка вставлена повторно".into(),
+                                _ => "Последняя диктовка скопирована в буфер обмена".into(),
+                            };
+                            update_ui(
+                                &shared,
+                                &phase,
+                                msg,
+                                "готов".into(),
+                                &egui_ctx,
+                                &window_visible,
+                            );
+                        }
+                    }
+                    CoreCommand::Tray(TrayAction::ToggleFloatingButton)
+                    | CoreCommand::ToggleFloatingButton => {
+                        store.settings.floating_button_enabled =
+                            !store.settings.floating_button_enabled;
+                        if let Err(err) = store.save_settings() {
+                            diag::log(format!("ERROR: {err}"));
+                        }
+                        floating_btn.set_enabled(store.settings.floating_button_enabled);
+                        if let Ok(mut st) = shared.lock() {
+                            st.settings = store.settings.clone();
+                        }
+                        egui_ctx.request_repaint();
+                    }
+                    CoreCommand::Tray(TrayAction::CycleLanguage)
+                    | CoreCommand::CycleLanguage => {
+                        let choices = shared
+                            .lock()
+                            .map(|s| LanguageChoice::choices(&s.available_languages))
+                            .unwrap_or_default();
+                        if choices.len() > 1 {
+                            let cur_idx = choices
+                                .iter()
+                                .position(|c| c.code == store.settings.language_code)
+                                .unwrap_or(0);
+                            let next = &choices[(cur_idx + 1) % choices.len()];
+                            store.settings.language_code = next.code.clone();
+                            if let Err(err) = store.save_settings() {
+                                diag::log(format!("ERROR: {err}"));
+                            }
+                            if let Ok(mut st) = shared.lock() {
+                                st.settings = store.settings.clone();
+                            }
+                            egui_ctx.request_repaint();
+                        }
+                    }
+                    CoreCommand::ToggleMicTest => {
+                        let currently_active = shared
+                            .lock()
+                            .map(|s| s.mic_test_active)
+                            .unwrap_or(false);
+                        if currently_active {
+                            recorder.stop_and_discard();
+                            if let Ok(mut st) = shared.lock() {
+                                st.mic_test_active = false;
+                                st.mic_test_level = 0.0;
+                                st.mic_test_error = None;
+                            }
+                        } else if phase == DictationPhase::Idle {
+                            let shared_lvl = shared.clone();
+                            let ctx_lvl = egui_ctx.clone();
+                            match recorder.start(
+                                &store.settings.preferred_mic_name,
+                                Arc::new(move |level| {
+                                    if let Ok(mut st) = shared_lvl.lock() {
+                                        st.mic_test_level = level;
+                                    }
+                                    ctx_lvl.request_repaint();
+                                }),
+                            ) {
+                                Ok(()) => {
+                                    if let Ok(mut st) = shared.lock() {
+                                        st.mic_test_active = true;
+                                        st.mic_test_error = None;
+                                    }
+                                }
+                                Err(err) => {
+                                    if let Ok(mut st) = shared.lock() {
+                                        st.mic_test_active = false;
+                                        st.mic_test_error = Some(err);
+                                    }
+                                }
+                            }
+                        }
+                        egui_ctx.request_repaint();
+                    }
+                    CoreCommand::StopMicTest => {
+                        let currently_active = shared
+                            .lock()
+                            .map(|s| s.mic_test_active)
+                            .unwrap_or(false);
+                        if currently_active {
+                            recorder.stop_and_discard();
+                            if let Ok(mut st) = shared.lock() {
+                                st.mic_test_active = false;
+                                st.mic_test_level = 0.0;
+                            }
+                        }
+                    }
                     CoreCommand::Tray(TrayAction::ToggleRecording)
                     | CoreCommand::ToggleRecordingManual => {
                         diag::log(format!("ToggleRecordingManual received (phase={phase:?})"));
@@ -1931,6 +2587,7 @@ fn spawn_core_worker(
                         let hotkey_changed = new_settings.hotkey != store.settings.hotkey
                             || new_settings.trigger_mode != store.settings.trigger_mode;
                         store.settings = new_settings;
+                        store.prune_expired_history();
                         if let Err(err) = store.save_settings() {
                             diag::log(format!("ERROR: {err}"));
                         }
@@ -1944,6 +2601,7 @@ fn spawn_core_worker(
                         floating_btn.set_enabled(store.settings.floating_button_enabled);
                         if let Ok(mut st) = shared.lock() {
                             st.settings = store.settings.clone();
+                            st.history = store.history.clone();
                         }
                         if model_changed {
                             let _ = cmd_tx.send(CoreCommand::ReloadEngine);
@@ -2057,11 +2715,7 @@ fn spawn_core_worker(
                         floating_btn.set_mode(FloatingButtonMode::Idle);
                         match result {
                             Ok(tr) => {
-                                let mut text =
-                                    apply_replacements(&tr.text, &store.settings.replacements);
-                                if store.settings.append_trailing_space && !text.is_empty() {
-                                    text.push(' ');
-                                }
+                                let text = process_dictated_text(&tr.text, &store.settings);
                                 if text.trim().is_empty() {
                                     hud.hide();
                                     update_ui(
@@ -2097,6 +2751,11 @@ fn spawn_core_worker(
                                         store.settings.copy_only,
                                         store.settings.restore_clipboard,
                                     );
+                                    if outcome == InsertOutcome::KeptInClipboardSelfWindow {
+                                        if let Ok(mut st) = shared.lock() {
+                                            st.self_dictation_buffer.push(text.trim().to_string());
+                                        }
+                                    }
                                     hud.hide();
                                     let status = match outcome {
                                         InsertOutcome::Pasted => format!(
@@ -2108,7 +2767,7 @@ fn spawn_core_worker(
                                             tr.elapsed_ms, tr.detected_language
                                         ),
                                         InsertOutcome::KeptInClipboardSelfWindow => format!(
-                                            "В буфере ({} мс) — переключитесь в нужное окно и нажмите Ctrl+V",
+                                            "Распознано ({} мс) — текст в поле проверки и в буфере",
                                             tr.elapsed_ms
                                         ),
                                         InsertOutcome::KeptInClipboardElevatedTarget => {
@@ -2213,6 +2872,16 @@ fn spawn_core_worker(
                         egui_ctx.request_repaint();
                     }
                     CoreCommand::CheckUpdates => {
+                        if store.settings.offline_mode {
+                            if let Ok(mut st) = shared.lock() {
+                                st.model_error = Some(
+                                    "Включён режим «Полностью офлайн» — отключите его в «Диктовка», чтобы проверить обновления."
+                                        .into(),
+                                );
+                            }
+                            egui_ctx.request_repaint();
+                            continue;
+                        }
                         let built_commit = {
                             let Ok(mut st) = shared.lock() else { continue };
                             if st.is_checking_updates {
@@ -2374,10 +3043,38 @@ fn spawn_core_worker(
                         }
                         egui_ctx.request_repaint();
                     }
+                    CoreCommand::DeleteHistoryItem(id) => {
+                        store.delete_record(id);
+                        if let Ok(mut st) = shared.lock() {
+                            st.history = store.history.clone();
+                        }
+                        egui_ctx.request_repaint();
+                    }
+                    CoreCommand::RestoreHistory(records) => {
+                        store.restore_history(records);
+                        if let Ok(mut st) = shared.lock() {
+                            st.history = store.history.clone();
+                        }
+                        egui_ctx.request_repaint();
+                    }
                 }
             }
         })
         .ok();
+}
+
+fn open_external_url(url: &str) {
+    if !ModelManager::is_allowed_download_url(url) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = url;
 }
 
 fn section_title(ui: &mut egui::Ui, title: &str) {

@@ -110,6 +110,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         toggleItem.isEnabled = (controller.phase == .idle || controller.phase == .recording)
         menu.addItem(toggleItem)
 
+        let pasteLastItem = NSMenuItem(title: "Вставить последнюю диктовку ещё раз", action: #selector(pasteLast), keyEquivalent: "")
+        pasteLastItem.target = self
+        pasteLastItem.isEnabled = !controller.settingsStore.history.isEmpty
+        menu.addItem(pasteLastItem)
+
+        let floatingItem = NSMenuItem(title: "Плавающая кнопка диктовки", action: #selector(toggleFloatingButton), keyEquivalent: "")
+        floatingItem.target = self
+        floatingItem.state = cfg.floatingButtonEnabled ? .on : .off
+        menu.addItem(floatingItem)
+
         // Language submenu
         let currentChoice = controller.availableLanguageChoices.first { $0.code == cfg.languageCode }
         let langLabel = currentChoice?.shortTitle ?? (cfg.languageCode.isEmpty ? "Авто" : cfg.languageCode.uppercased())
@@ -162,6 +172,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func toggleDictation() {
         controller.toggleRecordingManually()
+    }
+
+    @objc private func pasteLast() {
+        controller.pasteLastDictation()
+    }
+
+    @objc private func toggleFloatingButton() {
+        controller.settingsStore.settings.floatingButtonEnabled.toggle()
     }
 
     @objc private func selectLanguage(_ sender: NSMenuItem) {

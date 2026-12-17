@@ -92,7 +92,7 @@ final class AppController: ObservableObject {
 
         Task {
             await loadEngine()
-            if settingsStore.settings.autoCheckUpdates && modelManager.shouldAutoCheck() {
+            if !settingsStore.settings.offlineMode && settingsStore.settings.autoCheckUpdates && modelManager.shouldAutoCheck() {
                 await modelManager.checkForUpdates()
             }
         }
@@ -191,6 +191,24 @@ final class AppController: ObservableObject {
         settingsStore.settings.floatingButtonX = nil
         settingsStore.settings.floatingButtonY = nil
         floatingButton.resetPosition()
+    }
+
+    func pasteLastDictation() {
+        guard let last = settingsStore.history.first else { return }
+        let cfg = settingsStore.settings
+        var text = last.text
+        if cfg.appendTrailingSpace && !text.hasSuffix("\n") {
+            text.append(" ")
+        }
+        let hasAx = PermissionsManager.hasAccessibilityAccess
+        hasAccessibilityPermission = hasAx
+        let pasted = TextInserter.insert(
+            text,
+            copyOnly: cfg.copyOnly,
+            restoreClipboard: cfg.restoreClipboard,
+            hasAccessibility: hasAx
+        )
+        statusMessage = pasted ? "Последняя диктовка вставлена повторно" : "Последняя диктовка скопирована в буфер"
     }
 
     func toggleRecordingManually() {
@@ -378,18 +396,13 @@ final class AppController: ObservableObject {
 
         let langs = cfg.languageCode
         let beam = UInt32(max(1, min(8, cfg.beamWidth)))
-        let rules = cfg.replacements
-        let appendSpace = cfg.appendTrailingSpace
         let copyOnly = cfg.copyOnly
         let restoreClipboard = cfg.restoreClipboard
 
         Task {
             do {
                 let res = try await engine.transcribe(samples: samples, languages: langs, beamWidth: beam)
-                var text = TextInserter.applyReplacements(to: res.text, rules: rules)
-                if appendSpace && !text.isEmpty {
-                    text.append(" ")
-                }
+                let text = TextInserter.processDictatedText(res.text, settings: cfg)
 
                 phase = .idle
                 floatingButton.setMode(.idle)

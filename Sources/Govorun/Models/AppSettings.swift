@@ -209,12 +209,105 @@ enum HUDAnimationStyle: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct VoiceSnippet: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var trigger: String
+    var expansion: String
+    var caseInsensitive: Bool = true
+    var enabled: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case id, trigger, expansion, caseInsensitive, case_insensitive, enabled
+    }
+
+    init(id: UUID = UUID(), trigger: String, expansion: String, caseInsensitive: Bool = true, enabled: Bool = true) {
+        self.id = id
+        self.trigger = trigger
+        self.expansion = expansion
+        self.caseInsensitive = caseInsensitive
+        self.enabled = enabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
+        trigger = try c.decodeIfPresent(String.self, forKey: .trigger) ?? ""
+        expansion = try c.decodeIfPresent(String.self, forKey: .expansion) ?? ""
+        if let ci = try c.decodeIfPresent(Bool.self, forKey: .caseInsensitive) {
+            caseInsensitive = ci
+        } else if let ci = try c.decodeIfPresent(Bool.self, forKey: .case_insensitive) {
+            caseInsensitive = ci
+        } else {
+            caseInsensitive = true
+        }
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(trigger, forKey: .trigger)
+        try c.encode(expansion, forKey: .expansion)
+        try c.encode(caseInsensitive, forKey: .case_insensitive)
+        try c.encode(enabled, forKey: .enabled)
+    }
+}
+
+struct PortableReplacementRule: Codable {
+    var from: String
+    var to: String
+    var caseInsensitive: Bool
+    var enabled: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case from, to, caseInsensitive, case_insensitive, enabled
+    }
+
+    init(from: String, to: String, caseInsensitive: Bool = true, enabled: Bool = true) {
+        self.from = from
+        self.to = to
+        self.caseInsensitive = caseInsensitive
+        self.enabled = enabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        from = try c.decodeIfPresent(String.self, forKey: .from) ?? ""
+        to = try c.decodeIfPresent(String.self, forKey: .to) ?? ""
+        if let ci = try c.decodeIfPresent(Bool.self, forKey: .caseInsensitive) {
+            caseInsensitive = ci
+        } else if let ci = try c.decodeIfPresent(Bool.self, forKey: .case_insensitive) {
+            caseInsensitive = ci
+        } else {
+            caseInsensitive = true
+        }
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(from, forKey: .from)
+        try c.encode(to, forKey: .to)
+        try c.encode(caseInsensitive, forKey: .case_insensitive)
+        try c.encode(enabled, forKey: .enabled)
+    }
+}
+
+struct DictionaryBundle: Codable {
+    var version: Int = 1
+    var replacements: [PortableReplacementRule] = []
+    var snippets: [VoiceSnippet] = []
+}
+
+let kHistoryRetentionForever = 36500
+
 struct StoredSettings: Codable, Equatable {
     var hotkey: HotkeySpec = .rightOption
     var triggerMode: TriggerMode = .hold
     var activeModelID: String = "en-ru-uk"
     var languageCode: String = "ru" // "" = all languages of the active model
     var autoCheckUpdates: Bool = true
+    var offlineMode: Bool = false
     var preferredMicUID: String = "" // "" = system default
     var avoidBluetoothMic: Bool = true
     var muteOtherAudio: Bool = false
@@ -229,6 +322,10 @@ struct StoredSettings: Codable, Equatable {
     var floatingButtonY: Double? = nil
     var showHistoryInMenuBar: Bool = false
     var appendTrailingSpace: Bool = true
+    var stripTrailingPeriod: Bool = false
+    var voiceCommandsEnabled: Bool = true
+    var removeFillerWords: Bool = false
+    var historyRetentionDays: Int = kHistoryRetentionForever
     var beamWidth: Int = 4
     var replacements: [ReplacementRule] = [
         ReplacementRule(from: "гитеа", to: "Gitea"),
@@ -236,11 +333,14 @@ struct StoredSettings: Codable, Equatable {
         ReplacementRule(from: "антигравити", to: "Antigravity"),
         ReplacementRule(from: "гитхаб", to: "GitHub")
     ]
+    var voiceSnippets: [VoiceSnippet] = []
 
     enum CodingKeys: String, CodingKey {
-        case hotkey, triggerMode, activeModelID, languageCode, language, autoCheckUpdates
+        case hotkey, triggerMode, activeModelID, languageCode, language, autoCheckUpdates, offlineMode
         case preferredMicUID, avoidBluetoothMic, muteOtherAudio, playSounds
-        case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, floatingButtonEnabled, floatingButtonX, floatingButtonY, showHistoryInMenuBar, appendTrailingSpace, beamWidth, replacements
+        case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, floatingButtonEnabled, floatingButtonX, floatingButtonY, showHistoryInMenuBar
+        case appendTrailingSpace, stripTrailingPeriod, voiceCommandsEnabled, removeFillerWords, historyRetentionDays
+        case beamWidth, replacements, voiceSnippets
     }
 
     init() {}
@@ -259,6 +359,7 @@ struct StoredSettings: Codable, Equatable {
             languageCode = d.languageCode
         }
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? d.autoCheckUpdates
+        offlineMode = try c.decodeIfPresent(Bool.self, forKey: .offlineMode) ?? d.offlineMode
         preferredMicUID = try c.decodeIfPresent(String.self, forKey: .preferredMicUID) ?? d.preferredMicUID
         avoidBluetoothMic = try c.decodeIfPresent(Bool.self, forKey: .avoidBluetoothMic) ?? d.avoidBluetoothMic
         muteOtherAudio = try c.decodeIfPresent(Bool.self, forKey: .muteOtherAudio) ?? d.muteOtherAudio
@@ -277,8 +378,13 @@ struct StoredSettings: Codable, Equatable {
         floatingButtonY = try c.decodeIfPresent(Double.self, forKey: .floatingButtonY)
         showHistoryInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showHistoryInMenuBar) ?? d.showHistoryInMenuBar
         appendTrailingSpace = try c.decodeIfPresent(Bool.self, forKey: .appendTrailingSpace) ?? d.appendTrailingSpace
+        stripTrailingPeriod = try c.decodeIfPresent(Bool.self, forKey: .stripTrailingPeriod) ?? d.stripTrailingPeriod
+        voiceCommandsEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceCommandsEnabled) ?? d.voiceCommandsEnabled
+        removeFillerWords = try c.decodeIfPresent(Bool.self, forKey: .removeFillerWords) ?? d.removeFillerWords
+        historyRetentionDays = try c.decodeIfPresent(Int.self, forKey: .historyRetentionDays) ?? d.historyRetentionDays
         beamWidth = try c.decodeIfPresent(Int.self, forKey: .beamWidth) ?? d.beamWidth
         replacements = try c.decodeIfPresent([ReplacementRule].self, forKey: .replacements) ?? d.replacements
+        voiceSnippets = try c.decodeIfPresent([VoiceSnippet].self, forKey: .voiceSnippets) ?? d.voiceSnippets
     }
 
     func encode(to encoder: Encoder) throws {
@@ -288,6 +394,7 @@ struct StoredSettings: Codable, Equatable {
         try c.encode(activeModelID, forKey: .activeModelID)
         try c.encode(languageCode, forKey: .languageCode)
         try c.encode(autoCheckUpdates, forKey: .autoCheckUpdates)
+        try c.encode(offlineMode, forKey: .offlineMode)
         try c.encode(preferredMicUID, forKey: .preferredMicUID)
         try c.encode(avoidBluetoothMic, forKey: .avoidBluetoothMic)
         try c.encode(muteOtherAudio, forKey: .muteOtherAudio)
@@ -302,8 +409,13 @@ struct StoredSettings: Codable, Equatable {
         try c.encodeIfPresent(floatingButtonY, forKey: .floatingButtonY)
         try c.encode(showHistoryInMenuBar, forKey: .showHistoryInMenuBar)
         try c.encode(appendTrailingSpace, forKey: .appendTrailingSpace)
+        try c.encode(stripTrailingPeriod, forKey: .stripTrailingPeriod)
+        try c.encode(voiceCommandsEnabled, forKey: .voiceCommandsEnabled)
+        try c.encode(removeFillerWords, forKey: .removeFillerWords)
+        try c.encode(historyRetentionDays, forKey: .historyRetentionDays)
         try c.encode(beamWidth, forKey: .beamWidth)
         try c.encode(replacements, forKey: .replacements)
+        try c.encode(voiceSnippets, forKey: .voiceSnippets)
     }
 }
 
@@ -355,12 +467,92 @@ final class SettingsStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([DictationRecord].self, from: data) {
             self.history = decoded
         }
+        pruneExpiredHistory()
     }
 
     func addRecord(_ record: DictationRecord) {
+        if settings.historyRetentionDays == 0 {
+            return
+        }
         history.insert(record, at: 0)
+        pruneExpiredHistory()
         if history.count > maxHistoryCount {
             history = Array(history.prefix(maxHistoryCount))
+        }
+    }
+
+    func deleteRecord(id: UUID) {
+        history.removeAll { $0.id == id }
+    }
+
+    func restoreHistory(_ records: [DictationRecord]) {
+        history = records
+        pruneExpiredHistory()
+    }
+
+    func pruneExpiredHistory() {
+        let days = settings.historyRetentionDays
+        if days == 0 {
+            if !history.isEmpty { history.removeAll() }
+            return
+        }
+        if days < kHistoryRetentionForever {
+            let cutoff = Date().addingTimeInterval(-Double(days) * 86_400.0)
+            let filtered = history.filter { $0.createdAt >= cutoff }
+            if filtered.count != history.count {
+                history = filtered
+            }
+        }
+    }
+
+    func exportDictionaryJSON() -> String? {
+        let bundle = DictionaryBundle(
+            version: 1,
+            replacements: settings.replacements.map {
+                PortableReplacementRule(
+                    from: $0.from,
+                    to: $0.to,
+                    caseInsensitive: $0.caseInsensitive,
+                    enabled: $0.enabled
+                )
+            },
+            snippets: settings.voiceSnippets
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted]
+        guard let data = try? encoder.encode(bundle) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func mergeDictionaryJSON(_ raw: String) -> Result<(Int, Int), Error> {
+        guard let data = raw.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8) else {
+            return .failure(NSError(domain: "Govorun", code: 1, userInfo: [NSLocalizedDescriptionKey: "Пустой текст JSON"]))
+        }
+        do {
+            let bundle = try JSONDecoder().decode(DictionaryBundle.self, from: data)
+            var addedRules = 0
+            for rule in bundle.replacements {
+                let key = rule.from.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !key.isEmpty, !rule.to.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                if !settings.replacements.contains(where: { $0.from.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }) {
+                    settings.replacements.append(
+                        ReplacementRule(from: rule.from, to: rule.to, caseInsensitive: rule.caseInsensitive, enabled: rule.enabled)
+                    )
+                    addedRules += 1
+                }
+            }
+            var addedSnippets = 0
+            for sn in bundle.snippets {
+                let key = sn.trigger.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !key.isEmpty, !sn.expansion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                if !settings.voiceSnippets.contains(where: { $0.trigger.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }) {
+                    settings.voiceSnippets.append(sn)
+                    addedSnippets += 1
+                }
+            }
+            return .success((addedRules, addedSnippets))
+        } catch {
+            return .failure(error)
         }
     }
 
