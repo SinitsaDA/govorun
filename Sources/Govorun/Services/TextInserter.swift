@@ -65,7 +65,7 @@ struct TextInserter {
         ]
         for (cmd, repl) in commands {
             let escaped = NSRegularExpression.escapedPattern(for: cmd)
-            let pat = "[\\s,]*(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])[.,!?\\s]*"
+            let pat = "[ \\t,]*(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])[.,!? \\t]*"
             if let re = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) {
                 let range = NSRange(out.startIndex..<out.endIndex, in: out)
                 out = re.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: NSRegularExpression.escapedTemplate(for: repl))

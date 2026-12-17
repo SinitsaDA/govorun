@@ -104,9 +104,9 @@ pub fn apply_voice_commands(text: &str) -> String {
     ];
 
     for (cmd, repl) in commands {
-        // Consume optional surrounding spaces and stray comma/period attached to the spoken command
+        // Consume optional surrounding horizontal spaces and stray comma/period attached to the spoken command
         let pat = format!(
-            r"(?i)[\s,]*\b{}\b[.,!?\s]*",
+            r"(?i)[ \t,]*\b{}\b[.,!? \t]*",
             regex::escape(cmd)
         );
         if let Ok(re) = RegexBuilder::new(&pat).build() {

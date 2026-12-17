@@ -71,7 +71,7 @@ object TextProcessor {
         for ((cmd, repl) in voiceCommands) {
             val escaped = Regex.escape(cmd)
             val re = Regex(
-                "[\\s,]*(?<![\\p{L}\\p{N}])$escaped(?![\\p{L}\\p{N}])[.,!?\\s]*",
+                "[ \\t,]*(?<![\\p{L}\\p{N}])$escaped(?![\\p{L}\\p{N}])[.,!? \\t]*",
                 RegexOption.IGNORE_CASE
             )
             out = re.replace(out, Regex.escapeReplacement(repl))
