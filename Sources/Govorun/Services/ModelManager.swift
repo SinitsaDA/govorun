@@ -79,6 +79,52 @@ struct TinyASRBuildInfo: Codable, Equatable {
     let bundledVadSha: String?
 }
 
+struct RemoteAppRelease: Equatable {
+    let tag: String
+    let version: String
+    let htmlURL: String
+    let dmgURL: String?
+
+    static func currentAppVersion() -> String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.0"
+    }
+
+    static func isNewerVersion(_ remote: String, than current: String) -> Bool {
+        func parse(_ s: String) -> [Int] {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            let noV = trimmed.hasPrefix("v") ? String(trimmed.dropFirst()) : trimmed
+            return noV.split(separator: ".").map { part in
+                Int(part.prefix { $0.isNumber }) ?? 0
+            }
+        }
+        let r = parse(remote)
+        let c = parse(current)
+        let len = max(r.count, c.count)
+        for i in 0..<len {
+            let rv = i < r.count ? r[i] : 0
+            let cv = i < c.count ? c[i] : 0
+            if rv != cv { return rv > cv }
+        }
+        return false
+    }
+
+    var isUpdateAvailable: Bool {
+        Self.isNewerVersion(version, than: Self.currentAppVersion())
+    }
+}
+
+private struct GitHubReleaseItem: Decodable {
+    struct Asset: Decodable {
+        let name: String
+        let browser_download_url: String
+    }
+    let tag_name: String
+    let html_url: String
+    let draft: Bool?
+    let prerelease: Bool?
+    let assets: [Asset]?
+}
+
 struct RemoteEngineStatus: Equatable {
     let latestCommit: String
     let latestDate: String
@@ -158,6 +204,7 @@ final class ModelManager: ObservableObject {
     @Published var installedModels: [String: InstalledModelInfo] = [:]
     @Published var installedVadSha: String?
     @Published var engineStatus: RemoteEngineStatus?
+    @Published var latestAppRelease: RemoteAppRelease?
     @Published var isChecking: Bool = false
     @Published var downloadingModelID: String?
     @Published var downloadProgress: Double = 0
@@ -398,6 +445,7 @@ final class ModelManager: ObservableObject {
     }
 
     var hasAnyUpdate: Bool {
+        if latestAppRelease?.isUpdateAvailable == true { return true }
         if engineStatus?.hasEngineUpdate == true { return true }
         return hasModelOrVadUpdate
     }
@@ -420,14 +468,20 @@ final class ModelManager: ObservableObject {
             modelsReq.timeoutInterval = 15
 
             var commitReq = URLRequest(url: URL(string: "https://api.github.com/repos/dkaraush/tinyasr/commits?per_page=1")!)
-            commitReq.setValue("Govorun/1.1", forHTTPHeaderField: "User-Agent")
+            commitReq.setValue("Govorun/1.3", forHTTPHeaderField: "User-Agent")
             commitReq.timeoutInterval = 15
+
+            var relReq = URLRequest(url: URL(string: "https://api.github.com/repos/SinitsaDA/govorun/releases?per_page=10")!)
+            relReq.setValue("Govorun/1.3", forHTTPHeaderField: "User-Agent")
+            relReq.timeoutInterval = 15
 
             let finalModelsReq = modelsReq
             let finalCommitReq = commitReq
+            let finalRelReq = relReq
 
             async let modelsPair = URLSession.shared.data(for: finalModelsReq)
             async let commitPair = URLSession.shared.data(for: finalCommitReq)
+            async let relPair = URLSession.shared.data(for: finalRelReq)
 
             let (modelsData, modelsResp) = try await modelsPair
             guard let http = modelsResp as? HTTPURLResponse else {
@@ -495,10 +549,46 @@ final class ModelManager: ObservableObject {
                 )
             }
 
+            if let (relData, relResp) = try? await relPair,
+               let rHttp = relResp as? HTTPURLResponse, rHttp.statusCode == 200,
+               let releases = try? JSONDecoder().decode([GitHubReleaseItem].self, from: relData) {
+                let candidates: [RemoteAppRelease] = releases.compactMap { item in
+                    guard item.draft != true, item.prerelease != true else { return nil }
+                    let version: String
+                    if item.tag_name.hasPrefix("macos-v") {
+                        version = String(item.tag_name.dropFirst("macos-v".count))
+                    } else if item.tag_name.hasPrefix("v") {
+                        version = String(item.tag_name.dropFirst(1))
+                    } else {
+                        return nil
+                    }
+                    guard let htmlParsed = URL(string: item.html_url), Self.isAllowedDownloadURL(htmlParsed) else {
+                        return nil
+                    }
+                    let dmgURL = item.assets?
+                        .first { $0.name.hasSuffix(".dmg") }
+                        .flatMap { asset -> String? in
+                            guard let u = URL(string: asset.browser_download_url), Self.isAllowedDownloadURL(u) else { return nil }
+                            return asset.browser_download_url
+                        }
+                    return RemoteAppRelease(
+                        tag: item.tag_name,
+                        version: version,
+                        htmlURL: item.html_url,
+                        dmgURL: dmgURL
+                    )
+                }
+                self.latestAppRelease = candidates.max { a, b in
+                    RemoteAppRelease.isNewerVersion(b.version, than: a.version)
+                }
+            }
+
             self.lastCheckedAt = Date()
             saveManifest()
 
-            if hasModelOrVadUpdate {
+            if let appRel = latestAppRelease, appRel.isUpdateAvailable {
+                infoBanner = "Доступна новая версия Govorun v\(appRel.version)!"
+            } else if hasModelOrVadUpdate {
                 infoBanner = "Найдены обновления моделей в dkaraush/tinyasr!"
             } else if let eng = engineStatus, eng.hasEngineUpdate {
                 let latestShort = String(eng.latestCommit.prefix(7))

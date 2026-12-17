@@ -44,7 +44,9 @@ import ru.sinitsada.govorun.ui.theme.GovorunEmerald
 fun ModelsScreen(
     uiState: ModelsUiState,
     activeModelId: String,
+    offlineMode: Boolean,
     onCheckUpdates: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     onDownloadModel: (RemoteTinyAsrModel) -> Unit,
     onSelectModel: (String) -> Unit,
     onDeleteModel: (String) -> Unit
@@ -56,6 +58,40 @@ fun ModelsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (uiState.hasAppUpdate) {
+            val rel = uiState.latestAppRelease
+            if (rel != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Доступна новая версия Говоруна v${rel.version}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "Текущая версия: v${uiState.currentAppVersion}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(onClick = { onOpenUrl(rel.apkUrl ?: rel.htmlUrl) }) {
+                            Text("Скачать")
+                        }
+                    }
+                }
+            }
+        }
+
         // Header + check button
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -69,20 +105,20 @@ fun ModelsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Языковые модели tinyasr",
+                            text = "Языковые пакеты и обновления",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         val commit = uiState.buildInfo?.tinyasrCommit?.take(7) ?: "local"
                         Text(
-                            text = "Движок собран из коммита $commit · проверка HTTPS + Git SHA-1",
+                            text = "Версия v${uiState.currentAppVersion} · движок $commit · проверка файла",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     FilledTonalButton(
                         onClick = onCheckUpdates,
-                        enabled = !uiState.isChecking
+                        enabled = !uiState.isChecking && !offlineMode
                     ) {
                         if (uiState.isChecking) {
                             CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
@@ -92,6 +128,14 @@ fun ModelsScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Проверить")
                     }
+                }
+
+                if (offlineMode) {
+                    Text(
+                        text = "Включён режим «Полностью офлайн» — сетевые проверки отключены в Настройках.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 if (!uiState.infoBanner.isNullOrBlank()) {

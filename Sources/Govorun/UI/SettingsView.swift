@@ -595,10 +595,30 @@ struct SettingsView: View {
 
     private var modelsTab: some View {
         VStack(alignment: .leading, spacing: 12) {
-            GroupBox("Обновления из официального репозитория dkaraush/tinyasr") {
+            if let rel = modelManager.latestAppRelease, rel.isUpdateAvailable {
+                HStack {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(Color.accentColor)
+                    Text("Доступна новая версия Govorun v\(rel.version)")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Button("Скачать DMG") {
+                        if let u = URL(string: rel.dmgURL ?? rel.htmlURL) {
+                            NSWorkspace.shared.open(u)
+                        }
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            GroupBox("Обновления языков и приложения") {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Toggle("Проверять обновления моделей раз в день", isOn: $store.settings.autoCheckUpdates)
+                        Toggle("Проверять обновления раз в день", isOn: $store.settings.autoCheckUpdates)
+                            .disabled(store.settings.offlineMode)
                         Spacer()
                         Button {
                             Task { await modelManager.checkForUpdates() }
@@ -612,7 +632,7 @@ struct SettingsView: View {
                                 Label("Проверить обновления", systemImage: "arrow.triangle.2.circlepath")
                             }
                         }
-                        .disabled(modelManager.isChecking || modelManager.downloadingModelID != nil)
+                        .disabled(modelManager.isChecking || modelManager.downloadingModelID != nil || store.settings.offlineMode)
                     }
 
                     HStack(spacing: 8) {

@@ -46,12 +46,52 @@ private data class GitHubCommitItem(
     }
 }
 
+@Serializable
+private data class GitHubReleaseItem(
+    @SerialName("tag_name") val tagName: String,
+    @SerialName("html_url") val htmlUrl: String,
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
+    val assets: List<ReleaseAsset> = emptyList()
+) {
+    @Serializable
+    data class ReleaseAsset(
+        val name: String,
+        @SerialName("browser_download_url") val browserDownloadUrl: String
+    )
+}
+
+data class RemoteAppRelease(
+    val tag: String,
+    val version: String,
+    val htmlUrl: String,
+    val apkUrl: String?
+)
+
+fun isNewerSemver(remote: String, current: String): Boolean {
+    fun parse(s: String): List<Int> = s.trim()
+        .removePrefix("v")
+        .split(".")
+        .map { part -> part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
+    val r = parse(remote)
+    val c = parse(current)
+    val len = maxOf(r.size, c.size)
+    for (i in 0 until len) {
+        val rv = r.getOrElse(i) { 0 }
+        val cv = c.getOrElse(i) { 0 }
+        if (rv != cv) return rv > cv
+    }
+    return false
+}
+
 data class ModelsUiState(
     val remoteModels: List<RemoteTinyAsrModel> = emptyList(),
     val remoteVad: RemoteTinyAsrModel? = null,
     val installedModels: Map<String, InstalledModelInfo> = emptyMap(),
     val installedVadSha: String? = null,
     val engineStatus: RemoteEngineStatus? = null,
+    val latestAppRelease: RemoteAppRelease? = null,
+    val currentAppVersion: String = "1.5.1",
     val buildInfo: TinyAsrBuildInfo? = null,
     val isChecking: Boolean = false,
     val downloadingModelId: String? = null,
@@ -60,6 +100,9 @@ data class ModelsUiState(
     val infoBanner: String? = null,
     val lastCheckedAtMs: Long? = null
 ) {
+    val hasAppUpdate: Boolean
+        get() = latestAppRelease?.let { isNewerSemver(it.version, currentAppVersion) } == true
+
     fun hasUpdate(modelId: String): Boolean {
         val remote = remoteModels.firstOrNull { it.id == modelId } ?: return false
         val localSha = installedModels[modelId]?.sha.orEmpty()
@@ -77,7 +120,7 @@ data class ModelsUiState(
         get() = hasVadUpdate || installedModels.keys.any { hasUpdate(it) }
 
     val hasAnyUpdate: Boolean
-        get() = engineStatus?.hasEngineUpdate == true || hasModelOrVadUpdate
+        get() = hasAppUpdate || engineStatus?.hasEngineUpdate == true || hasModelOrVadUpdate
 }
 
 class ModelManager(private val context: Context) {
@@ -96,8 +139,12 @@ class ModelManager(private val context: Context) {
     init {
         val buildInfo = loadBuildInfo()
         val manifest = loadManifest()
+        val appVer = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty().ifBlank { "1.5.1" }
         _state.value = _state.value.copy(
             buildInfo = buildInfo,
+            currentAppVersion = appVer,
             installedModels = manifest.models.filterKeys { ModelSecurity.isValidModelId(it) },
             installedVadSha = manifest.vadSha ?: buildInfo?.bundledVadSha,
             lastCheckedAtMs = manifest.lastCheckedAtMs
@@ -239,18 +286,48 @@ class ModelManager(private val context: Context) {
                 }
             }.getOrNull()
 
+            val appRelease = runCatching {
+                val relBody = fetchHttpsJson("https://api.github.com/repos/SinitsaDA/govorun/releases?per_page=10")
+                val releases = json.decodeFromString<List<GitHubReleaseItem>>(relBody)
+                releases
+                    .filter { !it.draft && !it.prerelease && it.tagName.startsWith("android-v") }
+                    .mapNotNull { r ->
+                        val ver = r.tagName.removePrefix("android-v")
+                        if (!ModelSecurity.isAllowedDownloadUrl(r.htmlUrl)) return@mapNotNull null
+                        val apk = r.assets
+                            .firstOrNull { it.name.endsWith("-arm64.apk") }
+                            ?: r.assets.firstOrNull { it.name.endsWith(".apk") }
+                        val apkUrl = apk?.browserDownloadUrl?.takeIf { ModelSecurity.isAllowedDownloadUrl(it) }
+                        RemoteAppRelease(
+                            tag = r.tagName,
+                            version = ver,
+                            htmlUrl = r.htmlUrl,
+                            apkUrl = apkUrl
+                        )
+                    }
+                    .maxWithOrNull { a, b ->
+                        when {
+                            isNewerSemver(a.version, b.version) -> 1
+                            isNewerSemver(b.version, a.version) -> -1
+                            else -> 0
+                        }
+                    }
+            }.getOrNull()
+
             val next = _state.value.copy(
                 remoteModels = parsedModels,
                 remoteVad = foundVad,
                 engineStatus = engineStatus,
+                latestAppRelease = appRelease ?: _state.value.latestAppRelease,
                 isChecking = false,
                 lastCheckedAtMs = System.currentTimeMillis()
             )
             val banner = when {
-                next.hasModelOrVadUpdate -> "Найдены обновления моделей в dkaraush/tinyasr!"
+                next.hasAppUpdate -> "Доступна новая версия Говоруна v${next.latestAppRelease?.version}!"
+                next.hasModelOrVadUpdate -> "Найдены обновления языков!"
                 next.engineStatus?.hasEngineUpdate == true ->
-                    "Вышел новый коммит движка dkaraush/tinyasr (${next.engineStatus.latestCommit.take(7)}). Обновите APK в GitHub Releases."
-                else -> "Установлены актуальные движок и модели (${parsedModels.size} доступно в каталоге)."
+                    "Доступно обновление распознавания (${next.engineStatus.latestCommit.take(7)}). Обновите APK в GitHub Releases."
+                else -> "Установлены актуальные версии приложения и языков (${parsedModels.size} в каталоге)."
             }
             _state.value = next.copy(infoBanner = banner)
             saveManifest()

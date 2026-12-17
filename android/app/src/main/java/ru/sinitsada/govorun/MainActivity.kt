@@ -205,8 +205,16 @@ class MainActivity : ComponentActivity() {
                             2 -> ModelsScreen(
                                 uiState = modelsState,
                                 activeModelId = settings.activeModelId,
+                                offlineMode = settings.offlineMode,
                                 onCheckUpdates = {
                                     lifecycleScope.launch { app.modelManager.checkForUpdates() }
+                                },
+                                onOpenUrl = { url ->
+                                    if (ru.sinitsada.govorun.data.ModelSecurity.isAllowedDownloadUrl(url)) {
+                                        runCatching {
+                                            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                                        }
+                                    }
                                 },
                                 onDownloadModel = { model ->
                                     lifecycleScope.launch {
