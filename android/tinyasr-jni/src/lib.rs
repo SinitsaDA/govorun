@@ -109,6 +109,43 @@ fn join_words(words: &[Word]) -> String {
     output.trim().to_string()
 }
 
+fn push_json_escaped(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn words_to_json(words: &[Word]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(words.len() * 40 + 2);
+    out.push('[');
+    for (idx, w) in words.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let start = if w.start.is_finite() { w.start } else { 0.0 };
+        let end = if w.end.is_finite() { w.end } else { start };
+        out.push_str("{\"t\":");
+        push_json_escaped(&mut out, &w.text);
+        let _ = write!(out, ",\"s\":{start:.4},\"e\":{end:.4},\"j\":{}}}", w.join);
+    }
+    out.push(']');
+    out
+}
+
 fn load_models_from_paths(asr_path: &str, vad_path: &str) -> Result<Models, String> {
     let asr_bytes = fs::read(asr_path)
         .map_err(|e| format!("Не удалось прочитать файл модели ({asr_path}): {e}"))?;
@@ -127,9 +164,9 @@ fn transcribe_samples(
     pcm: &[f32],
     languages: &str,
     beam_width: usize,
-) -> (String, String) {
+) -> (String, String, Vec<Word>) {
     if pcm.is_empty() {
-        return (String::new(), languages.to_string());
+        return (String::new(), languages.to_string(), Vec::new());
     }
     let lang_list: Vec<&str> = languages
         .split(',')
@@ -145,7 +182,7 @@ fn transcribe_samples(
     }
     let detected_lang = transcription.lang().to_string();
     let text = join_words(&all_words);
-    (text, detected_lang)
+    (text, detected_lang, all_words)
 }
 
 fn throw_illegal_state(env: &mut JNIEnv, message: &str) {
@@ -332,8 +369,9 @@ pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeTranscr
 
     let engine = unsafe { &*(handle as *const EngineHandle) };
     let beam = if beam_width <= 0 { DEFAULT_BEAM } else { beam_width as usize };
-    let (text, detected_lang) = transcribe_samples(&engine.models, &pcm, &langs_str, beam);
-    make_string_array(&mut env, &[&text, &detected_lang])
+    let (text, detected_lang, words) = transcribe_samples(&engine.models, &pcm, &langs_str, beam);
+    let words_json = words_to_json(&words);
+    make_string_array(&mut env, &[&text, &detected_lang, &words_json])
 }
 
 // MARK: - Live Streaming Session API
@@ -417,7 +455,7 @@ pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeSession
     session_handle: jlong,
 ) -> jobjectArray {
     if session_handle == 0 {
-        return make_string_array(&mut env, &["", ""]);
+        return make_string_array(&mut env, &["", "", "[]"]);
     }
 
     let mut handle = unsafe { Box::from_raw(session_handle as *mut SessionHandle) };
@@ -427,10 +465,11 @@ pub extern "system" fn Java_ru_sinitsada_govorun_asr_TinyAsrNative_nativeSession
     let mut all_words = handle.committed;
     all_words.extend(handle.partial);
     let final_text = join_words(&all_words);
+    let words_json = words_to_json(&all_words);
     let lang = handle.session.lang().to_string();
     drop(handle.session);
 
-    make_string_array(&mut env, &[&final_text, &lang])
+    make_string_array(&mut env, &[&final_text, &lang, &words_json])
 }
 
 #[unsafe(no_mangle)]
@@ -466,6 +505,19 @@ mod tests {
     }
 
     #[test]
+    fn words_to_json_escapes_and_formats() {
+        let words = vec![
+            Word { text: "Привет \"мир\"".into(), start: 0.125, end: 0.5, join: false },
+            Word { text: "!".into(), start: 0.5, end: 0.6, join: true },
+        ];
+        let json = words_to_json(&words);
+        assert_eq!(
+            json,
+            "[{\"t\":\"Привет \\\"мир\\\"\",\"s\":0.1250,\"e\":0.5000,\"j\":false},{\"t\":\"!\",\"s\":0.5000,\"e\":0.6000,\"j\":true}]"
+        );
+    }
+
+    #[test]
     fn loads_local_models_and_runs_streaming_session() {
         let asr = "../../vendor/models/en-ru-uk.tzf";
         let vad = "../../vendor/models/silero_vad.onnx";
@@ -475,8 +527,9 @@ mod tests {
             assert!(langs.contains(&"ru"));
             assert!(langs.contains(&"en"));
 
-            let (text, _) = transcribe_samples(&models, &vec![0.0f32; 16000], "ru", 1);
+            let (text, _, words) = transcribe_samples(&models, &vec![0.0f32; 16000], "ru", 1);
             assert!(text.is_empty());
+            assert!(words.is_empty());
 
             // Verify live streaming Session API
             let mut s = Session::new(&models, &["ru"], Options { beam: 1, ..Options::default() });

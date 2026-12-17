@@ -43,6 +43,8 @@ import kotlinx.coroutines.launch
 import ru.sinitsada.govorun.asr.EngineState
 import ru.sinitsada.govorun.audio.AudioFileDecoder
 import ru.sinitsada.govorun.audio.AudioRecorder
+import ru.sinitsada.govorun.data.ProsodyAnalyzer
+import ru.sinitsada.govorun.data.SpeakerBaseline
 import ru.sinitsada.govorun.data.TextProcessor
 import ru.sinitsada.govorun.model.DictationProfile
 import ru.sinitsada.govorun.model.DictationRecord
@@ -387,7 +389,12 @@ class MainActivity : ComponentActivity() {
                 fileTranscribeName.value = decoded.displayName
                 val s = app.settingsRepository.settings.value
                 val res = app.engine.transcribe(decoded.samples, s.languageCode, s.beamWidth)
-                var text = TextProcessor.process(res.text, s, DictationProfile.BUSINESS).trim()
+                val fileRaw = if (res.words.isNotEmpty() && decoded.samples.isNotEmpty()) {
+                    ProsodyAnalyzer.apply(res.words, decoded.samples, s.prosody, SpeakerBaseline())
+                } else {
+                    res.text
+                }
+                var text = TextProcessor.process(fileRaw, s, DictationProfile.BUSINESS).trim()
                 if (s.localAi.enabled && text.isNotBlank()) {
                     text = TextProcessor.refineWithLocalAi(text, s.localAi)
                 }
@@ -502,7 +509,12 @@ class MainActivity : ComponentActivity() {
                     val rec = testRecorder.stop()
                     val s = app.settingsRepository.settings.value
                     val res = app.engine.transcribe(rec.samples, s.languageCode, s.beamWidth)
-                    val out = TextProcessor.process(res.text, s)
+                    val prosodyText = if (s.activeProfile != DictationProfile.VERBATIM && res.words.isNotEmpty() && rec.samples.isNotEmpty()) {
+                        ProsodyAnalyzer.apply(res.words, rec.samples, s.prosody, app.speakerBaseline)
+                    } else {
+                        res.text
+                    }
+                    val out = TextProcessor.process(prosodyText, s)
                     if (out.isBlank()) {
                         testStatus.value = "Речь не обнаружена"
                     } else {

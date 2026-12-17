@@ -86,7 +86,7 @@ struct RemoteAppRelease: Equatable {
     let dmgURL: String?
 
     static func currentAppVersion() -> String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.1.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.0"
     }
 
     static func isNewerVersion(_ remote: String, than current: String) -> Bool {

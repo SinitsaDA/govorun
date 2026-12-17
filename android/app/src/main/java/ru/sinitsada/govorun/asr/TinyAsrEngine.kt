@@ -11,13 +11,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.io.File
 import java.util.concurrent.Executors
+
+data class TimedWord(
+    val text: String,
+    val start: Float,
+    val end: Float,
+    val join: Boolean = false
+)
 
 data class TranscriptionResult(
     val text: String,
     val detectedLanguage: String,
-    val elapsedMs: Long
+    val elapsedMs: Long,
+    val words: List<TimedWord> = emptyList()
 )
 
 data class LiveTranscript(
@@ -174,11 +183,13 @@ class TinyAsrEngine {
             val elapsed = SystemClock.elapsedRealtime() - finishStart
             val text = pair?.getOrNull(0)?.trim().orEmpty()
             val lang = pair?.getOrNull(1)?.trim().orEmpty()
+            val words = parseWordsJson(pair?.getOrNull(2))
             _liveTranscript.value = LiveTranscript(committed = text, partial = "", language = lang)
             TranscriptionResult(
                 text = text,
                 detectedLanguage = lang,
-                elapsedMs = elapsed
+                elapsedMs = elapsed,
+                words = words
             )
         }
     }
@@ -220,11 +231,35 @@ class TinyAsrEngine {
         val elapsed = SystemClock.elapsedRealtime() - start
         val text = pair.getOrNull(0)?.trim().orEmpty()
         val detected = pair.getOrNull(1)?.ifBlank { languages } ?: languages
+        val words = parseWordsJson(pair.getOrNull(2))
         TranscriptionResult(
             text = text,
             detectedLanguage = detected,
-            elapsedMs = elapsed
+            elapsedMs = elapsed,
+            words = words
         )
+    }
+
+    private fun parseWordsJson(raw: String?): List<TimedWord> {
+        if (raw.isNullOrBlank() || raw == "[]") return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<TimedWord>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val t = obj.optString("t", "")
+                if (t.isEmpty()) continue
+                out.add(
+                    TimedWord(
+                        text = t,
+                        start = obj.optDouble("s", 0.0).toFloat(),
+                        end = obj.optDouble("e", 0.0).toFloat(),
+                        join = obj.optBoolean("j", false)
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
     fun close() {

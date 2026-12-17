@@ -95,7 +95,9 @@ import ru.sinitsada.govorun.GovorunApp
 import ru.sinitsada.govorun.MainActivity
 import ru.sinitsada.govorun.asr.EngineState
 import ru.sinitsada.govorun.audio.AudioRecorder
+import ru.sinitsada.govorun.data.ProsodyAnalyzer
 import ru.sinitsada.govorun.data.TextProcessor
+import ru.sinitsada.govorun.model.DictationProfile
 import ru.sinitsada.govorun.model.DictationRecord
 import ru.sinitsada.govorun.model.LanguageChoice
 import ru.sinitsada.govorun.ui.components.VoiceWaveCanvas
@@ -581,8 +583,13 @@ class GovorunAccessibilityService :
                 val settings = app.settingsRepository.settings.value
                 val targetPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
                 val resolvedProfile = settings.activeProfile.resolveForPackage(targetPkg)
+                val prosodyText = if (resolvedProfile != DictationProfile.VERBATIM && res.words.isNotEmpty() && rec.samples.isNotEmpty()) {
+                    ProsodyAnalyzer.apply(res.words, rec.samples, settings.prosody, app.speakerBaseline)
+                } else {
+                    res.text
+                }
                 var processed = TextProcessor.process(
-                    rawText = res.text,
+                    rawText = prosodyText,
                     settings = settings,
                     profile = resolvedProfile
                 )

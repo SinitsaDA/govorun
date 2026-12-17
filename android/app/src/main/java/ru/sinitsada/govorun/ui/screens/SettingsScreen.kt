@@ -266,6 +266,43 @@ fun SettingsScreen(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
 
+            ToggleRow(
+                title = "Живая интонация (эмоции голоса)",
+                subtitle = "100% локально анализирует тон и громкость голоса для ?, ! и акцентов",
+                checked = settings.prosody.enabled,
+                onCheckedChange = { v ->
+                    onUpdateSettings { it.copy(prosody = it.prosody.copy(enabled = v)) }
+                }
+            )
+            if (settings.prosody.enabled) {
+                ToggleRow(
+                    title = "Вопросы по повышению тона (?)",
+                    subtitle = "Если голос пошёл вверх к концу фразы — ставит «?»",
+                    checked = settings.prosody.questions,
+                    onCheckedChange = { v ->
+                        onUpdateSettings { it.copy(prosody = it.prosody.copy(questions = v)) }
+                    }
+                )
+                ToggleRow(
+                    title = "Восклицания по громкости (!)",
+                    subtitle = "Яркая эмоциональная фраза громче обычной речи получает «!»",
+                    checked = settings.prosody.exclamations,
+                    onCheckedChange = { v ->
+                        onUpdateSettings { it.copy(prosody = it.prosody.copy(exclamations = v)) }
+                    }
+                )
+                ToggleRow(
+                    title = "Выделять ударение голосом (КАПС)",
+                    subtitle = "Слово, сказанное заметно громче остальных в предложении, пишется КАПСОМ",
+                    checked = settings.prosody.emphasisCaps,
+                    onCheckedChange = { v ->
+                        onUpdateSettings { it.copy(prosody = it.prosody.copy(emphasisCaps = v)) }
+                    }
+                )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
             OutlinedButton(
                 onClick = { showLocalAiConfig = !showLocalAiConfig },
                 modifier = Modifier.fillMaxWidth()

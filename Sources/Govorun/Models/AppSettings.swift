@@ -352,6 +352,28 @@ enum DictationProfile: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct ProsodyConfig: Codable, Equatable {
+    var enabled: Bool = true
+    var questions: Bool = true
+    var exclamations: Bool = true
+    var emphasisCaps: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, questions, exclamations, emphasisCaps
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ProsodyConfig()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        questions = try c.decodeIfPresent(Bool.self, forKey: .questions) ?? d.questions
+        exclamations = try c.decodeIfPresent(Bool.self, forKey: .exclamations) ?? d.exclamations
+        emphasisCaps = try c.decodeIfPresent(Bool.self, forKey: .emphasisCaps) ?? d.emphasisCaps
+    }
+}
+
 struct LocalAIConfig: Codable, Equatable {
     var enabled: Bool = false
     var endpointURL: String = "http://127.0.0.1:11434/v1/chat/completions"
@@ -407,6 +429,7 @@ struct StoredSettings: Codable, Equatable {
     var formatNumbersAndDates: Bool = true
     var smartSelfCorrection: Bool = true
     var activeProfile: DictationProfile = .auto
+    var prosody: ProsodyConfig = ProsodyConfig()
     var localAI: LocalAIConfig = LocalAIConfig()
     var historyRetentionDays: Int = kHistoryRetentionForever
     var beamWidth: Int = 4
@@ -424,7 +447,7 @@ struct StoredSettings: Codable, Equatable {
         case restoreClipboard, copyOnly, showHUD, hudPosition, hudAnimation, streamingLivePreview, liveTypeIntoField
         case floatingButtonEnabled, floatingButtonX, floatingButtonY, showHistoryInMenuBar
         case appendTrailingSpace, stripTrailingPeriod, voiceCommandsEnabled, removeFillerWords
-        case formatNumbersAndDates, smartSelfCorrection, activeProfile, localAI, historyRetentionDays
+        case formatNumbersAndDates, smartSelfCorrection, activeProfile, prosody, localAI, historyRetentionDays
         case beamWidth, replacements, voiceSnippets
     }
 
@@ -471,6 +494,7 @@ struct StoredSettings: Codable, Equatable {
         formatNumbersAndDates = try c.decodeIfPresent(Bool.self, forKey: .formatNumbersAndDates) ?? d.formatNumbersAndDates
         smartSelfCorrection = try c.decodeIfPresent(Bool.self, forKey: .smartSelfCorrection) ?? d.smartSelfCorrection
         activeProfile = try c.decodeIfPresent(DictationProfile.self, forKey: .activeProfile) ?? d.activeProfile
+        prosody = try c.decodeIfPresent(ProsodyConfig.self, forKey: .prosody) ?? d.prosody
         localAI = try c.decodeIfPresent(LocalAIConfig.self, forKey: .localAI) ?? d.localAI
         historyRetentionDays = try c.decodeIfPresent(Int.self, forKey: .historyRetentionDays) ?? d.historyRetentionDays
         beamWidth = try c.decodeIfPresent(Int.self, forKey: .beamWidth) ?? d.beamWidth
@@ -508,6 +532,7 @@ struct StoredSettings: Codable, Equatable {
         try c.encode(formatNumbersAndDates, forKey: .formatNumbersAndDates)
         try c.encode(smartSelfCorrection, forKey: .smartSelfCorrection)
         try c.encode(activeProfile, forKey: .activeProfile)
+        try c.encode(prosody, forKey: .prosody)
         try c.encode(localAI, forKey: .localAI)
         try c.encode(historyRetentionDays, forKey: .historyRetentionDays)
         try c.encode(beamWidth, forKey: .beamWidth)

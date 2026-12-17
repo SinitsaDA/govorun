@@ -11,9 +11,11 @@ import ru.sinitsada.govorun.asr.EngineState
 import ru.sinitsada.govorun.asr.TinyAsrEngine
 import ru.sinitsada.govorun.data.ModelManager
 import ru.sinitsada.govorun.data.SettingsRepository
+import ru.sinitsada.govorun.data.SpeakerBaseline
 
 class GovorunApp : Application() {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val speakerBaseline = SpeakerBaseline()
 
     lateinit var settingsRepository: SettingsRepository
         private set

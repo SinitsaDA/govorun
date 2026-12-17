@@ -11,6 +11,7 @@ mod floating_button;
 mod hotkey;
 mod hud;
 mod model_manager;
+mod prosody;
 mod replacements;
 mod settings;
 mod sound;

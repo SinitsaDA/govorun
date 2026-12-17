@@ -12,6 +12,7 @@ use crate::hud::HudController;
 use crate::model_manager::{
     CheckUpdatesOutcome, ModelManager, RemoteAppRelease, RemoteTinyAsrModel,
 };
+use crate::prosody::{self, SpeakerBaseline};
 use crate::replacements::{
     is_standalone_undo_command, process_dictated_text, process_dictated_text_for_profile,
     refine_with_local_ai, suggest_replacement_from_edit, test_local_ai_connection,
@@ -1420,6 +1421,56 @@ impl GovorunApp {
         });
 
         ui.add_space(12.0);
+        section_title(ui, "Живая интонация (эмоции голоса, 100% локально)");
+        card_frame(ui, |ui| {
+            if ui
+                .checkbox(
+                    &mut settings.prosody.enabled,
+                    "Анализировать интонацию и громкость голоса (автокалибровка под ваш микрофон)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_enabled_ui(settings.prosody.enabled, |ui| {
+                if ui
+                    .checkbox(
+                        &mut settings.prosody.questions,
+                        "Ставить «?» при повышении тона голоса в конце фразы",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut settings.prosody.exclamations,
+                        "Ставить «!» при эмоциональной или громкой речи",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut settings.prosody.emphasis_caps,
+                        "Выделять КАПСОМ резко акцентированные голосом слова",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Работает мгновенно (~1 мс) прямо по звуку и таймингам слов без скачивания дополнительных нейросетей.",
+                )
+                .size(11.5)
+                .color(egui::Color32::from_rgb(145, 155, 175)),
+            );
+        });
+
+        ui.add_space(12.0);
         card_frame(ui, |ui| {
             egui::CollapsingHeader::new("Локальный ИИ-редактор (опционально, 100% на вашем ПК)")
                 .default_open(settings.local_ai.enabled)
@@ -2555,6 +2606,7 @@ fn spawn_core_worker(
             );
             let mut active_stream: Option<StreamTuple> = None;
             let mut active_recording_profile = DictationProfile::Business;
+            let speaker_baseline = Arc::new(Mutex::new(SpeakerBaseline::default()));
 
             let commit_hotkey = |store: &mut SettingsStore,
                                  hotkey: &HotkeyMonitor,
@@ -2843,6 +2895,7 @@ fn spawn_core_worker(
                 let langs = cfg.language_code.clone();
                 let beam = cfg.beam_width;
                 let cfg_clone = cfg.clone();
+                let baseline_bg = speaker_baseline.clone();
                 let tx = cmd_tx.clone();
                 let ctx_bg = ctx.clone();
                 let vis_bg = win_vis.clone();
@@ -2865,6 +2918,30 @@ fn spawn_core_worker(
                     } else {
                         eng.transcribe(&samples, &langs, beam)
                     };
+
+                    // Acoustic prosody analysis (rising `?`, loud `!`, emphatic CAPS)
+                    if let Ok(ref mut tr) = result {
+                        if cfg_clone.prosody.enabled
+                            && resolved_profile != DictationProfile::Verbatim
+                            && !tr.words.is_empty()
+                            && !is_standalone_undo_command(&tr.text)
+                        {
+                            if let Ok(mut bl) = baseline_bg.lock() {
+                                let (enhanced, hint) = prosody::apply_prosody(
+                                    &tr.words,
+                                    &samples,
+                                    &cfg_clone.prosody,
+                                    &mut bl,
+                                );
+                                if !enhanced.is_empty() {
+                                    tr.text = enhanced;
+                                }
+                                if let Some(h) = hint {
+                                    diag::log(format!("Prosody applied: {h}"));
+                                }
+                            }
+                        }
+                    }
 
                     // Optional localhost AI refinement on background thread (strictly 127.0.0.1)
                     if let Ok(ref mut tr) = result {

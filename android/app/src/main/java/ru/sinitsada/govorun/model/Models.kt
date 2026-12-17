@@ -134,6 +134,14 @@ data class LocalAiConfig(
 )
 
 @Serializable
+data class ProsodyConfig(
+    val enabled: Boolean = true,
+    val questions: Boolean = true,
+    val exclamations: Boolean = true,
+    val emphasisCaps: Boolean = true
+)
+
+@Serializable
 data class AppSettings(
     val activeModelId: String = "en-ru-uk",
     val languageCode: String = "ru",
@@ -148,6 +156,7 @@ data class AppSettings(
     val removeFillerWords: Boolean = false,
     val formatNumbersAndDates: Boolean = true,
     val smartSelfCorrection: Boolean = true,
+    val prosody: ProsodyConfig = ProsodyConfig(),
     val activeProfile: DictationProfile = DictationProfile.AUTO,
     val localAi: LocalAiConfig = LocalAiConfig(),
     val offlineMode: Boolean = false,

@@ -612,6 +612,25 @@ struct SettingsView: View {
 
                         Divider()
 
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle("Живая интонация (акустический анализ тона и громкости голоса)", isOn: $store.settings.prosody.enabled)
+                            Toggle("Ставить «?» при повышении тона в конце фразы", isOn: $store.settings.prosody.questions)
+                                .padding(.leading, 18)
+                                .disabled(!store.settings.prosody.enabled)
+                            Toggle("Ставить «!» при эмоциональной или громкой речи", isOn: $store.settings.prosody.exclamations)
+                                .padding(.leading, 18)
+                                .disabled(!store.settings.prosody.enabled)
+                            Toggle("Выделять КАПСОМ резко акцентированные голосом слова", isOn: $store.settings.prosody.emphasisCaps)
+                                .padding(.leading, 18)
+                                .disabled(!store.settings.prosody.enabled)
+                            Text("Автоматически калибруется под ваш голос и микрофон (~1 мс, без доп. нейросетей).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 18)
+                        }
+
+                        Divider()
+
                         DisclosureGroup("Локальный ИИ-редактор (опционально — Ollama / LM Studio, только 127.0.0.1)", isExpanded: $uiState.showLocalAISection) {
                             VStack(alignment: .leading, spacing: 8) {
                                 Toggle("Включить постобработку через локальную нейросеть", isOn: $store.settings.localAI.enabled)

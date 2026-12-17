@@ -1,3 +1,4 @@
+use crate::prosody::TimedWord;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -8,6 +9,7 @@ pub struct TranscriptionResult {
     pub text: String,
     pub detected_language: String,
     pub elapsed_ms: u64,
+    pub words: Vec<TimedWord>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,12 +98,26 @@ impl LiveStreamingSession {
         let mut all = std::mem::take(&mut self.committed);
         all.extend(std::mem::take(&mut self.partial));
         let text = join_words(&all);
+        let words = to_timed_words(&all);
         TranscriptionResult {
             text,
             detected_language: lang,
             elapsed_ms: self.started_at.elapsed().as_millis() as u64,
+            words,
         }
     }
+}
+
+fn to_timed_words(words: &[tinyasr::Word]) -> Vec<TimedWord> {
+    words
+        .iter()
+        .map(|w| TimedWord {
+            text: w.text.clone(),
+            start: w.start,
+            end: w.end,
+            join: w.join,
+        })
+        .collect()
 }
 
 fn join_words(words: &[tinyasr::Word]) -> String {
@@ -245,6 +261,7 @@ impl TinyAsrEngine {
                 text: String::new(),
                 detected_language: languages.to_string(),
                 elapsed_ms: 0,
+                words: Vec::new(),
             });
         }
 
@@ -287,10 +304,12 @@ impl TinyAsrEngine {
         };
 
         let elapsed_ms = started.elapsed().as_millis() as u64;
+        let words = to_timed_words(&all_words);
         Ok(TranscriptionResult {
             text: join_words(&all_words),
             detected_language: detected,
             elapsed_ms,
+            words,
         })
     }
 }

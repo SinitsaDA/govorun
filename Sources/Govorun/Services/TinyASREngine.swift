@@ -5,6 +5,7 @@ struct TranscriptionResult {
     let text: String
     let detectedLanguage: String
     let elapsedMs: Int
+    let words: [TimedWord]
 }
 
 enum TinyASRError: LocalizedError {
@@ -183,6 +184,17 @@ final class TinyASREngine: @unchecked Sendable {
         throw TinyASRError.modelsNotFound(candidates.map(\.path))
     }
 
+    private static func toTimedWords(_ words: [TinyASRWord]) -> [TimedWord] {
+        words.map { w in
+            TimedWord(
+                text: w.text,
+                start: w.start ?? 0.0,
+                end: w.end ?? (w.start ?? 0.0),
+                join: w.join == true
+            )
+        }
+    }
+
     private static func joinWords(_ words: [TinyASRWord]) -> String {
         var output = ""
         for w in words {
@@ -297,6 +309,7 @@ final class TinyASREngine: @unchecked Sendable {
                 }
 
                 let text = Self.joinWords(self.liveCommitted)
+                let timed = Self.toTimedWords(self.liveCommitted)
                 tinyasr_session_free(session)
                 self.liveSession = nil
                 self.liveCommitted.removeAll(keepingCapacity: false)
@@ -306,7 +319,8 @@ final class TinyASREngine: @unchecked Sendable {
                 continuation.resume(returning: TranscriptionResult(
                     text: text,
                     detectedLanguage: detectedLang,
-                    elapsedMs: elapsedMs
+                    elapsedMs: elapsedMs,
+                    words: timed
                 ))
             }
         }
@@ -339,7 +353,7 @@ final class TinyASREngine: @unchecked Sendable {
 
                 let startTime = CFAbsoluteTimeGetCurrent()
                 guard !samples.isEmpty else {
-                    continuation.resume(returning: TranscriptionResult(text: "", detectedLanguage: languages, elapsedMs: 0))
+                    continuation.resume(returning: TranscriptionResult(text: "", detectedLanguage: languages, elapsedMs: 0, words: []))
                     return
                 }
 
@@ -350,7 +364,7 @@ final class TinyASREngine: @unchecked Sendable {
                 }
 
                 guard let fileHandle else {
-                    continuation.resume(returning: TranscriptionResult(text: "", detectedLanguage: languages, elapsedMs: 0))
+                    continuation.resume(returning: TranscriptionResult(text: "", detectedLanguage: languages, elapsedMs: 0, words: []))
                     return
                 }
                 defer { tinyasr_file_free(fileHandle) }
@@ -379,11 +393,13 @@ final class TinyASREngine: @unchecked Sendable {
                 }
 
                 let cleaned = Self.joinWords(allWords)
+                let timed = Self.toTimedWords(allWords)
                 let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0)
                 continuation.resume(returning: TranscriptionResult(
                     text: cleaned,
                     detectedLanguage: detectedLang,
-                    elapsedMs: elapsedMs
+                    elapsedMs: elapsedMs,
+                    words: timed
                 ))
             }
         }

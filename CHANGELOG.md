@@ -1,5 +1,16 @@
 # История изменений
 
+## 2026-12-17 (Govorun v2.2.0 — «Живая интонация»: локальный акустический анализ эмоций голоса на Windows, macOS и Android)
+- Добавлен полностью локальный DSP-анализатор интонации и акцентов голоса (0 лишних МБ, работает за ~1–2 мс прямо поверх 16 кГц PCM и пословных таймкодов `tinyasr`):
+  - **Вопросы по повышению тона (`?`):** трекер основного тона голоса (60–420 Гц, нормализованная автокорреляция с защитой от октавных скачков и медианным сглаживанием) определяет вопросительный подъём в конце фразы и заменяет точку на `?`;
+  - **Восклицания по громкости и энергии (`!`):** адаптивный профиль обычной громкости диктора (`SpeakerBaseline`) подстраивается за 2 фразы и выделяет эмоциональные/громкие фразы знаком `!`;
+  - **Ударение голосом (`КАПС`):** сопоставление громкости каждого слова по его таймкодам `[start, end]` переводит слово с сильным голосовым акцентом (или всю крикнутую фразу) в ЗАГЛАВНЫЕ буквы с сохранением знаков препинания;
+  - **Настройки на всех трёх системах:** общий переключатель **«Живая интонация»** + 3 независимых тумблера (`?`, `!`, `КАПС`); в профиле «Дословно» интонационные правки автоматически пропускаются.
+- **Платформы:**
+  - **Windows** (`windows/src/prosody.rs`, `engine.rs`, `app.rs`, `settings.rs`) + 4 unit-теста;
+  - **macOS** (`Sources/Govorun/Services/ProsodyAnalyzer.swift`, `TinyASREngine.swift`, `AppController.swift`, `SettingsView.swift`);
+  - **Android** (`android/tinyasr-jni/src/lib.rs` с экспортом пословных таймкодов в JSON, `TinyAsrEngine.kt`, `ProsodyAnalyzer.kt`, `GovorunImeService.kt`, `GovorunAccessibilityService.kt`, `MainActivity.kt`, `SettingsScreen.kt`) + 4 unit-теста (`ProsodyAnalyzerTest.kt`).
+
 ## 2026-12-17 (Android v2.1.1 — исправление падения при запуске с включённой плавающей кнопкой)
 - Исправлен критический вылет `IllegalStateException: ViewTreeLifecycleOwner not found from DraggableOverlayContainer` в `GovorunAccessibilityService.kt` (воспроизведён и подтверждён по `logcat` на Samsung S25 Ultra):
   - привязка `ViewTreeLifecycleOwner` / `ViewTreeViewModelStoreOwner` / `ViewTreeSavedStateRegistryOwner` добавлена непосредственно на корневой контейнер окна `DraggableOverlayContainer` (Jetpack Compose ищет владельца жизненного цикла у корневого `View` окна `WindowManager`);

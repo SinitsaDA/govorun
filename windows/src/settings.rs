@@ -694,6 +694,29 @@ impl DictationProfile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProsodyConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub questions: bool,
+    #[serde(default = "default_true")]
+    pub exclamations: bool,
+    #[serde(default = "default_true")]
+    pub emphasis_caps: bool,
+}
+
+impl Default for ProsodyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            questions: true,
+            exclamations: true,
+            emphasis_caps: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalAiConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -777,6 +800,8 @@ pub struct StoredSettings {
     #[serde(default)]
     pub active_profile: DictationProfile,
     #[serde(default)]
+    pub prosody: ProsodyConfig,
+    #[serde(default)]
     pub local_ai: LocalAiConfig,
     #[serde(default = "default_history_retention_days")]
     pub history_retention_days: u32,
@@ -816,6 +841,7 @@ impl Default for StoredSettings {
             format_numbers_and_dates: true,
             smart_self_correction: true,
             active_profile: DictationProfile::Auto,
+            prosody: ProsodyConfig::default(),
             local_ai: LocalAiConfig::default(),
             history_retention_days: HISTORY_RETENTION_FOREVER,
             beam_width: default_beam_width(),

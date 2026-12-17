@@ -59,6 +59,7 @@ final class AppController: ObservableObject {
     private var liveSampleCursor: Int = 0
     private var recordingFrontmostBundleID: String? = nil
     private var liveFieldEditor: LiveFieldEditor? = nil
+    private var speakerBaseline = SpeakerBaseline()
 
     init() {
         refreshPermissions()
@@ -616,7 +617,20 @@ final class AppController: ObservableObject {
                     return
                 }
 
-                var text = TextInserter.processDictatedText(res.text, settings: cfg, profile: resolvedProfile)
+                var rawText = res.text
+                if cfg.prosody.enabled && resolvedProfile != .verbatim && !res.words.isEmpty {
+                    let prosodyRes = ProsodyAnalyzer.apply(
+                        words: res.words,
+                        samples: samples,
+                        config: cfg.prosody,
+                        baseline: &speakerBaseline
+                    )
+                    if !prosodyRes.text.isEmpty {
+                        rawText = prosodyRes.text
+                    }
+                }
+
+                var text = TextInserter.processDictatedText(rawText, settings: cfg, profile: resolvedProfile)
                 if cfg.localAI.enabled && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let refined = await TextInserter.refineWithLocalAI(
                         text.trimmingCharacters(in: .whitespacesAndNewlines),
