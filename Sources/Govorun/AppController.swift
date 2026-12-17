@@ -253,30 +253,33 @@ final class AppController: ObservableObject {
 
         hud.configure(position: cfg.hudPosition, style: cfg.hudAnimation)
         let started = Date()
-        hud.showRecording(level: 0.45, durationSec: 0, hotkeyHint: cfg.hotkey.shortBadge)
+        let hotkeyHint = cfg.hotkey.shortBadge
+        hud.showRecording(level: 0.45, durationSec: 0, hotkeyHint: hotkeyHint)
 
-        previewTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
-            Task { @MainActor in
-                guard let self else {
-                    timer.invalidate()
-                    return
-                }
-                if self.phase != .idle {
-                    timer.invalidate()
-                    self.previewTimer = nil
-                    return
-                }
-                let elapsed = Date().timeIntervalSince(started)
-                if elapsed >= 2.6 {
-                    timer.invalidate()
-                    self.previewTimer = nil
-                    self.hud.hideImmediately()
-                    return
-                }
-                let simulated = Float(0.28 + 0.58 * abs(sin(elapsed * 4.4)) * (0.65 + 0.35 * sin(elapsed * 9.1)))
-                self.hud.showRecording(level: simulated, durationSec: elapsed, hotkeyHint: cfg.hotkey.shortBadge)
+        previewTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickPreviewHUD(started: started, hotkeyHint: hotkeyHint)
             }
         }
+    }
+
+    private func tickPreviewHUD(started: Date, hotkeyHint: String) {
+        if phase != .idle {
+            previewTimer?.invalidate()
+            previewTimer = nil
+            return
+        }
+        let elapsed: Double = Date().timeIntervalSince(started)
+        if elapsed >= 2.6 {
+            previewTimer?.invalidate()
+            previewTimer = nil
+            hud.hideImmediately()
+            return
+        }
+        let waveA: Double = abs(sin(elapsed * 4.4))
+        let waveB: Double = 0.65 + 0.35 * sin(elapsed * 9.1)
+        let simulated = Float(0.28 + 0.58 * waveA * waveB)
+        hud.showRecording(level: simulated, durationSec: elapsed, hotkeyHint: hotkeyHint)
     }
 
     func startRecording() {
