@@ -76,6 +76,7 @@ data class AppSettings(
     val tapTextToInsert: Boolean = true,
     val imeAutoStart: Boolean = false,
     val imeAutoReturn: Boolean = false,
+    val floatingXFraction: Float = -1f,
     val floatingYFraction: Float = 0.56f,
     val replacements: List<ReplacementRule> = defaultReplacements()
 ) {

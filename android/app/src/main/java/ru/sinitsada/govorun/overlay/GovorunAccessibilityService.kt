@@ -16,10 +16,13 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -30,7 +33,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,7 +63,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.SpanStyle
@@ -140,6 +141,7 @@ class GovorunAccessibilityService :
     private val recorder = AudioRecorder()
 
     private var windowManager: WindowManager? = null
+    private var overlayContainer: FrameLayout? = null
     private var overlayView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
 
@@ -153,8 +155,9 @@ class GovorunAccessibilityService :
     private var lastImeTopPx: Int = -1
     private var isImeVisible: Boolean = false
     private var isGovorunImeActive: Boolean = false
-    private var hasEditableFocus: Boolean = false
-    private var userDraggedYOffsetPx: Int = 0
+    private var isDraggingButton: Boolean = false
+    private var customButtonX: Int? = null
+    private var customButtonY: Int? = null
 
     private val app: GovorunApp
         get() = application as GovorunApp
@@ -176,8 +179,14 @@ class GovorunAccessibilityService :
             app.ensureEngineReady()
         }
         serviceScope.launch {
-            app.settingsRepository.settings.collect {
-                evaluateVisibilityAndPosition()
+            app.settingsRepository.settings.collect { s ->
+                if (!isDraggingButton) {
+                    if (s.floatingXFraction < 0f) {
+                        customButtonX = null
+                        customButtonY = null
+                    }
+                    evaluateVisibilityAndPosition()
+                }
             }
         }
 
@@ -214,52 +223,30 @@ class GovorunAccessibilityService :
         var foundIme = false
         var imeTop = -1
         var govorunIme = false
-        var editableFocused = false
 
         val winList = runCatching { windows }.getOrNull().orEmpty()
         for (w in winList) {
-            when (w.type) {
-                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> {
-                    val rect = Rect()
-                    w.getBoundsInScreen(rect)
-                    if (rect.height() > dpToPx(80)) {
-                        foundIme = true
-                        imeTop = rect.top
-                        val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
-                        if (pkg == packageName) {
-                            govorunIme = true
-                        }
+            if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                val rect = Rect()
+                w.getBoundsInScreen(rect)
+                if (rect.height() > dpToPx(80)) {
+                    foundIme = true
+                    imeTop = rect.top
+                    val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
+                    if (pkg == packageName) {
+                        govorunIme = true
                     }
                 }
-                AccessibilityWindowInfo.TYPE_APPLICATION -> {
-                    if (w.isActive || w.isFocused) {
-                        val focused = runCatching {
-                            w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                        }.getOrNull()
-                        if (focused != null && focused.isEditable) {
-                            editableFocused = true
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!editableFocused) {
-            val focused = runCatching {
-                rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            }.getOrNull()
-            if (focused != null && focused.isEditable) {
-                editableFocused = true
             }
         }
 
         isImeVisible = foundIme
         if (imeTop > 0) lastImeTopPx = imeTop
         isGovorunImeActive = govorunIme
-        hasEditableFocus = editableFocused
     }
 
     private fun evaluateVisibilityAndPosition() {
+        if (isDraggingButton) return
         val current = mode.value
         val settings = app.settingsRepository.settings.value
 
@@ -276,8 +263,10 @@ class GovorunAccessibilityService :
             return
         }
 
+        // Show strictly when the keyboard is open (when floatingOnlyWithKeyboard is enabled),
+        // and hide immediately once the user closes the keyboard.
         val shouldShowButton = if (settings.floatingOnlyWithKeyboard) {
-            isImeVisible || hasEditableFocus
+            isImeVisible
         } else {
             true
         }
@@ -287,10 +276,85 @@ class GovorunAccessibilityService :
         updateWindowLayout(expanded = false)
     }
 
+    private inner class DraggableOverlayContainer : FrameLayout(this@GovorunAccessibilityService) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var startWinX = 0
+        private var startWinY = 0
+        private var movedBeyondSlop = false
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            return mode.value == OverlayMode.BUTTON
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (mode.value != OverlayMode.BUTTON) return false
+            val wm = windowManager ?: return false
+            val params = layoutParams ?: return false
+
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    startWinX = params.x
+                    startWinY = params.y
+                    movedBeyondSlop = false
+                    isDraggingButton = true
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (!movedBeyondSlop && kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
+                        movedBeyondSlop = true
+                    }
+                    if (movedBeyondSlop) {
+                        val (cx, cy) = clampButtonCoords(
+                            (startWinX + dx).toInt(),
+                            (startWinY + dy).toInt()
+                        )
+                        if (params.x != cx || params.y != cy) {
+                            params.x = cx
+                            params.y = cy
+                            customButtonX = cx
+                            customButtonY = cy
+                            runCatching { wm.updateViewLayout(this, params) }
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    isDraggingButton = false
+                    if (movedBeyondSlop) {
+                        persistButtonPosition(params.x, params.y)
+                    } else {
+                        performClick()
+                        startOverlayDictation()
+                    }
+                    movedBeyondSlop = false
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    isDraggingButton = false
+                    movedBeyondSlop = false
+                    return true
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
+        }
+    }
+
     private fun attachOverlay() {
-        if (overlayView != null) return
+        if (overlayContainer != null) return
         val wm = windowManager ?: return
 
+        val (initX, initY) = computeButtonCoords()
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -300,12 +364,12 @@ class GovorunAccessibilityService :
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = dpToPx(12)
-            y = computeDefaultY(expanded = false)
+            gravity = Gravity.TOP or Gravity.START
+            x = initX
+            y = initY
         }
 
-        val view = ComposeView(this).apply {
+        val composeView = ComposeView(this).apply {
             setViewTreeLifecycleOwner(this@GovorunAccessibilityService)
             setViewTreeViewModelStoreOwner(this@GovorunAccessibilityService)
             setViewTreeSavedStateRegistryOwner(this@GovorunAccessibilityService)
@@ -317,45 +381,110 @@ class GovorunAccessibilityService :
             }
         }
 
+        val container = DraggableOverlayContainer().apply {
+            addView(
+                composeView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
         layoutParams = params
-        overlayView = view
-        runCatching { wm.addView(view, params) }
+        overlayView = composeView
+        overlayContainer = container
+        runCatching { wm.addView(container, params) }
     }
 
     private fun detachOverlay() {
-        val view = overlayView ?: return
+        val container = overlayContainer ?: return
+        overlayContainer = null
         overlayView = null
         layoutParams = null
-        runCatching { windowManager?.removeView(view) }
+        runCatching { windowManager?.removeView(container) }
     }
 
-    private fun computeDefaultY(expanded: Boolean): Int {
+    private fun clampButtonCoords(rawX: Int, rawY: Int): Pair<Int, Int> {
+        val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
-        val barHeightPx = if (expanded) dpToPx(150) else dpToPx(64)
+        val btnSizePx = dpToPx(62)
+        val marginX = dpToPx(4)
+        val minY = dpToPx(36)
+        val maxX = (screenW - btnSizePx - marginX).coerceAtLeast(marginX)
+        val maxY = (screenH - btnSizePx - dpToPx(24)).coerceAtLeast(minY)
+        return rawX.coerceIn(marginX, maxX) to rawY.coerceIn(minY, maxY)
+    }
+
+    private fun persistButtonPosition(x: Int, y: Int) {
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        val btnSizePx = dpToPx(62)
+        val usableW = (screenW - btnSizePx).coerceAtLeast(1)
+        val usableH = (screenH - btnSizePx).coerceAtLeast(1)
+        val fx = (x.toFloat() / usableW.toFloat()).coerceIn(0f, 1f)
+        val fy = (y.toFloat() / usableH.toFloat()).coerceIn(0f, 1f)
+        app.settingsRepository.updateSettings {
+            it.copy(floatingXFraction = fx, floatingYFraction = fy)
+        }
+    }
+
+    private fun computeButtonCoords(): Pair<Int, Int> {
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val btnSizePx = dpToPx(62)
+        val settings = app.settingsRepository.settings.value
+
+        val cx = customButtonX
+        val cy = customButtonY
+        if (cx != null && cy != null) {
+            return clampButtonCoords(cx, cy)
+        }
+
+        if (settings.floatingXFraction >= 0f) {
+            val usableW = (screenW - btnSizePx).coerceAtLeast(1)
+            val usableH = (screenH - btnSizePx).coerceAtLeast(1)
+            val sx = (settings.floatingXFraction * usableW).toInt()
+            val sy = (settings.floatingYFraction * usableH).toInt()
+            return clampButtonCoords(sx, sy)
+        }
+
+        // Default position: right side, just above the open keyboard
+        val defaultX = screenW - btnSizePx - dpToPx(12)
+        val defaultY = if (isImeVisible && lastImeTopPx > dpToPx(180)) {
+            lastImeTopPx - btnSizePx - dpToPx(10)
+        } else {
+            (screenH * settings.floatingYFraction.coerceIn(0.15f, 0.80f)).toInt()
+        }
+        return clampButtonCoords(defaultX, defaultY)
+    }
+
+    private fun computeExpandedY(): Int {
+        val screenH = resources.displayMetrics.heightPixels
+        val barHeightPx = dpToPx(150)
         val base = if (isImeVisible && lastImeTopPx > dpToPx(180)) {
             (lastImeTopPx - barHeightPx - dpToPx(8))
         } else {
-            val frac = app.settingsRepository.settings.value.floatingYFraction.coerceIn(0.15f, 0.80f)
+            val frac = app.settingsRepository.settings.value.floatingYFraction.coerceIn(0.15f, 0.75f)
             (screenH * frac).toInt()
         }
-        val shifted = if (expanded) base else base + userDraggedYOffsetPx
-        return shifted.coerceIn(dpToPx(72), (screenH - barHeightPx - dpToPx(48)).coerceAtLeast(dpToPx(72)))
+        return base.coerceIn(dpToPx(64), (screenH - barHeightPx - dpToPx(48)).coerceAtLeast(dpToPx(64)))
     }
 
     private fun updateWindowLayout(expanded: Boolean) {
         val wm = windowManager ?: return
-        val view = overlayView ?: return
+        val container = overlayContainer ?: return
         val params = layoutParams ?: return
 
         if (mode.value == OverlayMode.HIDDEN) {
-            if (view.visibility != android.view.View.GONE) {
-                view.visibility = android.view.View.GONE
+            if (container.visibility != android.view.View.GONE) {
+                container.visibility = android.view.View.GONE
             }
             return
         }
 
-        if (view.visibility != android.view.View.VISIBLE) {
-            view.visibility = android.view.View.VISIBLE
+        if (container.visibility != android.view.View.VISIBLE) {
+            container.visibility = android.view.View.VISIBLE
         }
 
         val targetWidth = if (expanded) {
@@ -363,24 +492,23 @@ class GovorunAccessibilityService :
         } else {
             WindowManager.LayoutParams.WRAP_CONTENT
         }
-        val targetGravity = if (expanded) {
-            Gravity.TOP or Gravity.START
+        val targetGravity = Gravity.TOP or Gravity.START
+        val (targetX, targetY) = if (expanded) {
+            0 to computeExpandedY()
         } else {
-            Gravity.TOP or Gravity.END
+            computeButtonCoords()
         }
-        val targetX = if (expanded) 0 else dpToPx(12)
-        val targetY = computeDefaultY(expanded)
 
         if (params.width != targetWidth ||
             params.gravity != targetGravity ||
-            params.x != targetX ||
-            kotlin.math.abs(params.y - targetY) > dpToPx(4)
+            kotlin.math.abs(params.x - targetX) > dpToPx(2) ||
+            kotlin.math.abs(params.y - targetY) > dpToPx(2)
         ) {
             params.width = targetWidth
             params.gravity = targetGravity
             params.x = targetX
             params.y = targetY
-            runCatching { wm.updateViewLayout(view, params) }
+            runCatching { wm.updateViewLayout(container, params) }
         }
     }
 
@@ -650,14 +778,6 @@ class GovorunAccessibilityService :
                             )
                         )
                         .border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                        .pointerInput(Unit) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                userDraggedYOffsetPx += dragAmount.y.toInt()
-                                updateWindowLayout(expanded = false)
-                            }
-                        }
-                        .clickable { startOverlayDictation() }
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Mic,

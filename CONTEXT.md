@@ -13,13 +13,13 @@
   - Вкладка **«Модели»**: быстрая загрузка через `URLSessionDownloadDelegate` (~3–5 с на модель) с проверкой HTTPS-хостов GitHub (включая редиректы), Path Traversal, Git blob SHA-1 и защитой от gzip-бомб, проверка совместимости и кнопка запуска обновления/пересборки в Терминале.
   - Памятка `КАК ОТКРЫТЬ.txt` внутри DMG + приветствие про «Конфиденциальность и безопасность» при первом запуске.
   - Репозитории синхронизированы: приватный Gitea (`gitea`) и публичный GitHub (`https://github.com/SinitsaDA/govorun`, Release `v1.1.0`).
-- **Готово (Android v1.4.1, движок tinyasr ABI v9 / `fe093cb`):**
+- **Готово (Android v1.4.2, движок tinyasr ABI v9 / `fe093cb`):**
   - Нативное Kotlin + Jetpack Compose приложение **Govorun** (`ru.sinitsada.govorun`) в подпапке `android/`.
   - Rust JNI-обёртка `android/tinyasr-jni/` (`libtinyasr.so` под `arm64-v8a` и `armeabi-v7a` с привязкой к большим ядрам CPU по `cpu_capacity` и потоковым режимом `tinyasr::Session`).
   - Полноценная **«Клавиатура Говорун»** (`GovorunImeService` + `KeyboardLayouts` + `KeyboardTheme`): адаптивный дизайн под родную клавиатуру телефона (Samsung One UI, Xiaomi HyperOS, Oppo/OnePlus, Google/Sony Material You) с мгновенным переключением светлой и тёмной темы вслед за системой; русская (ЙЦУКЕН, `ё`/`ъ` по удержанию `е`/`ь`) и английская (QWERTY) раскладки, верхний ряд цифр `1–0`, символы (`!#1`/`#+=`), эмодзи, умный Shift/CapsLock, удаление с автоповтором, умный Enter и встроенная кнопка **«Говорун»** с живой стеклянной строкой расшифровки.
-  - Дополнительно: плавающая кнопка поверх других клавиатур (`GovorunAccessibilityService`) для тех, кто хочет остаться на Samsung Keyboard / Gboard.
+  - Дополнительно: плавающая кнопка поверх других клавиатур (`GovorunAccessibilityService`) со свободным 2D-перетаскиванием по всему экрану (`rawX`/`rawY`, сохранение `floatingXFraction`/`floatingYFraction` и кнопка сброса) и точным появлением/исчезновением по открытию и закрытию системной клавиатуры.
   - Основное приложение с 4 вкладками (**Старт** с настройкой в 3 простых шага + поле теста, **Настройки + словарь**, **Модели** с проверкой HTTPS/SHA-1/лимитов, **История**).
-  - Автоматическая сборка `.apk` через GitHub Actions (`.github/workflows/release-android.yml`): `Govorun-android-arm64.apk` и `Govorun-android-universal.apk` + публикация в GitHub Releases.
+  - Автоматическая сборка `.apk` через GitHub Actions (`.github/workflows/release-android.yml`): `Govorun-android-arm64.apk` и `Govorun-android-universal.apk` + публикация в GitHub Releases (`android-v1.4.2`).
 - **Готово (Windows v1.2.0, 64-бит и 32-бит, движок tinyasr ABI v9 / `fe093cb`):**
   - Нативное Rust-приложение **Govorun** (`windows/`, `Govorun.exe`) для 64-битной (`x86_64`) и 32-битной (`i686`) Windows.
   - Прямое подключение `dkaraush/tinyasr` (многопоточность, AVX-512/AVX2/SSE2 на x64 и переносимые ядра на 32-бит x86).

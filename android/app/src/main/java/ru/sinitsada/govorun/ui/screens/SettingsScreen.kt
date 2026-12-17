@@ -26,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -188,10 +189,22 @@ fun SettingsScreen(
 
             ToggleRow(
                 title = "Плавающая кнопка: только с клавиатурой",
-                subtitle = "Если включена кнопка поверх другой клавиатуры — прятать её, когда вы читаете",
+                subtitle = "Появляется, когда открыта клавиатура, и автоматически исчезает после её закрытия",
                 checked = settings.floatingOnlyWithKeyboard,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(floatingOnlyWithKeyboard = v) } }
             )
+
+            if (settings.floatingXFraction >= 0f) {
+                OutlinedButton(
+                    onClick = {
+                        onUpdateSettings {
+                            it.copy(floatingXFraction = -1f, floatingYFraction = 0.56f)
+                        }
+                    }
+                ) {
+                    Text("Сбросить позицию плавающей кнопки")
+                }
+            }
         }
 
         // Behavior & quality
