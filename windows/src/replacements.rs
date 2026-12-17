@@ -96,12 +96,13 @@ pub fn apply_inline_undo(text: &str) -> String {
     while let Some(m) = re.find(&cur) {
         let before = cur[..m.start()].trim_end();
         let after = cur[m.end()..].trim_start();
-        // Drop the last sentence/clause before the undo command
-        let cut_pos = before
+        // Strip trailing punctuation of the retracted sentence before finding the previous boundary
+        let before_body = before.trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ',' | ';' | ' '));
+        let cut_pos = before_body
             .rfind(['.', '!', '?', '\n'])
             .map(|i| i + 1)
             .unwrap_or(0);
-        let kept_before = before[..cut_pos].trim_end();
+        let kept_before = before_body[..cut_pos].trim_end();
         cur = if kept_before.is_empty() {
             after.to_string()
         } else if after.is_empty() {
@@ -209,9 +210,16 @@ pub fn apply_smart_self_correction(text: &str) -> String {
 /// - "двадцать процентов" -> "20%"
 /// - "пятнадцатое мая две тысячи двадцать седьмого года" -> "15.05.2027"
 pub fn format_russian_numbers_and_dates(text: &str) -> String {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
+    text.split('\n')
+        .map(format_russian_numbers_and_dates_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_russian_numbers_and_dates_line(line: &str) -> String {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
     if tokens.is_empty() {
-        return text.to_string();
+        return line.to_string();
     }
 
     let mut out: Vec<String> = Vec::with_capacity(tokens.len());
