@@ -17,6 +17,78 @@ pub enum FloatingButtonEvent {
     Moved(i32, i32),
 }
 
+const DRAG_THRESHOLD_PX: i32 = 7;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct DragGestureState {
+    pressed: bool,
+    dragged: bool,
+    start_cursor: (i32, i32),
+    start_win: (i32, i32),
+    cur_pos: (i32, i32),
+    up_poll_misses: u8,
+}
+
+impl DragGestureState {
+    fn on_mouse_down(&mut self, cursor: (i32, i32), win_pos: (i32, i32)) {
+        self.pressed = true;
+        self.dragged = false;
+        self.start_cursor = cursor;
+        self.start_win = win_pos;
+        self.cur_pos = win_pos;
+        self.up_poll_misses = 0;
+    }
+
+    fn on_mouse_move(&mut self, cursor: (i32, i32)) -> Option<(i32, i32)> {
+        if !self.pressed {
+            return None;
+        }
+        let dx = cursor.0 - self.start_cursor.0;
+        let dy = cursor.1 - self.start_cursor.1;
+        if dx.abs() > DRAG_THRESHOLD_PX || dy.abs() > DRAG_THRESHOLD_PX {
+            self.dragged = true;
+        }
+        if self.dragged {
+            Some((self.start_win.0 + dx, self.start_win.1 + dy))
+        } else {
+            None
+        }
+    }
+
+    fn set_pos(&mut self, x: i32, y: i32) {
+        self.cur_pos = (x, y);
+    }
+
+    /// Reads and clears gesture state BEFORE `ReleaseCapture()` is invoked
+    /// (because `ReleaseCapture()` synchronously dispatches `WM_CAPTURECHANGED`).
+    fn on_mouse_up(&mut self) -> Option<FloatingButtonEvent> {
+        if !self.pressed {
+            return None;
+        }
+        self.pressed = false;
+        self.up_poll_misses = 0;
+        let was_dragged = self.dragged;
+        self.dragged = false;
+        if was_dragged {
+            Some(FloatingButtonEvent::Moved(self.cur_pos.0, self.cur_pos.1))
+        } else {
+            Some(FloatingButtonEvent::ToggleRecording)
+        }
+    }
+
+    /// Cancels an active press when capture is lost externally before mouse-up.
+    fn on_capture_changed(&mut self) -> bool {
+        if self.pressed {
+            self.pressed = false;
+            self.dragged = false;
+            self.up_poll_misses = 0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ButtonState {
     enabled: bool,
@@ -321,7 +393,9 @@ mod win_btn {
         ReleaseDC, SelectObject,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, ReleaseCapture, SetCapture,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetSystemMetrics,
         GetWindowRect, HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE,
@@ -332,15 +406,15 @@ mod win_btn {
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
+    const SM_SWAPBUTTON_METRIC: i32 = 23;
+    const VK_LBUTTON_I32: i32 = 0x01;
+    const VK_RBUTTON_I32: i32 = 0x02;
+
     type EventCb = Arc<dyn Fn(FloatingButtonEvent) + Send + Sync>;
 
     struct LocalDragState {
         hovered: bool,
-        pressed: bool,
-        dragged: bool,
-        start_cursor: POINT,
-        start_win: POINT,
-        cur_pos: POINT,
+        gesture: DragGestureState,
         visual_dirty: bool,
         on_event: Option<EventCb>,
     }
@@ -349,11 +423,7 @@ mod win_btn {
         fn default() -> Self {
             Self {
                 hovered: false,
-                pressed: false,
-                dragged: false,
-                start_cursor: POINT { x: 0, y: 0 },
-                start_win: POINT { x: 0, y: 0 },
-                cur_pos: POINT { x: 0, y: 0 },
+                gesture: DragGestureState::default(),
                 visual_dirty: true,
                 on_event: None,
             }
@@ -362,6 +432,16 @@ mod win_btn {
 
     thread_local! {
         static DRAG: RefCell<LocalDragState> = RefCell::new(LocalDragState::default());
+    }
+
+    unsafe fn primary_mouse_button_down() -> bool {
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON_METRIC) } != 0;
+        let vk = if swapped {
+            VK_RBUTTON_I32
+        } else {
+            VK_LBUTTON_I32
+        };
+        (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
     }
 
     fn wide_null(s: &str) -> Vec<u16> {
@@ -421,40 +501,22 @@ mod win_btn {
                 }
                 DRAG.with(|cell| {
                     let mut d = cell.borrow_mut();
-                    d.pressed = true;
-                    d.dragged = false;
-                    d.start_cursor = cur;
-                    d.start_win = POINT {
-                        x: rect.left,
-                        y: rect.top,
-                    };
-                    d.cur_pos = d.start_win;
+                    d.gesture
+                        .on_mouse_down((cur.x, cur.y), (rect.left, rect.top));
                     d.visual_dirty = true;
                 });
                 return 0;
             }
             WM_MOUSEMOVE => {
-                let mut move_to: Option<(i32, i32)> = None;
                 let mut cur = POINT { x: 0, y: 0 };
                 unsafe { GetCursorPos(&mut cur) };
-                DRAG.with(|cell| {
+                let move_to = DRAG.with(|cell| {
                     let mut d = cell.borrow_mut();
                     if !d.hovered {
                         d.hovered = true;
                         d.visual_dirty = true;
                     }
-                    if d.pressed {
-                        let dx = cur.x - d.start_cursor.x;
-                        let dy = cur.y - d.start_cursor.y;
-                        if dx.abs() > 4 || dy.abs() > 4 {
-                            d.dragged = true;
-                        }
-                        if d.dragged {
-                            let nx = d.start_win.x + dx;
-                            let ny = d.start_win.y + dy;
-                            move_to = Some((nx, ny));
-                        }
-                    }
+                    d.gesture.on_mouse_move((cur.x, cur.y))
                 });
                 if let Some((nx, ny)) = move_to {
                     let (cx, cy) = unsafe { clamp_to_work_area(nx, ny) };
@@ -470,32 +532,26 @@ mod win_btn {
                         );
                     }
                     DRAG.with(|cell| {
-                        cell.borrow_mut().cur_pos = POINT { x: cx, y: cy };
+                        cell.borrow_mut().gesture.set_pos(cx, cy);
                     });
                 }
                 return 0;
             }
             WM_LBUTTONUP => {
-                unsafe { ReleaseCapture() };
                 let mut ev: Option<(EventCb, FloatingButtonEvent)> = None;
                 DRAG.with(|cell| {
                     let mut d = cell.borrow_mut();
-                    if d.pressed {
-                        d.pressed = false;
+                    if let Some(action) = d.gesture.on_mouse_up() {
                         d.visual_dirty = true;
                         if let Some(cb) = &d.on_event {
-                            if d.dragged {
-                                ev = Some((
-                                    cb.clone(),
-                                    FloatingButtonEvent::Moved(d.cur_pos.x, d.cur_pos.y),
-                                ));
-                            } else {
-                                ev = Some((cb.clone(), FloatingButtonEvent::ToggleRecording));
-                            }
+                            ev = Some((cb.clone(), action));
                         }
-                        d.dragged = false;
                     }
                 });
+                // CRITICAL: ReleaseCapture() synchronously invokes WM_CAPTURECHANGED.
+                // Always read & clear gesture state first, then call ReleaseCapture()
+                // outside the RefCell borrow to prevent losing the click or panicking.
+                unsafe { ReleaseCapture() };
                 if let Some((cb, action)) = ev {
                     cb(action);
                 }
@@ -504,9 +560,7 @@ mod win_btn {
             WM_CAPTURECHANGED => {
                 DRAG.with(|cell| {
                     let mut d = cell.borrow_mut();
-                    if d.pressed {
-                        d.pressed = false;
-                        d.dragged = false;
+                    if d.gesture.on_capture_changed() {
                         d.visual_dirty = true;
                     }
                 });
@@ -605,14 +659,11 @@ mod win_btn {
                 let mut msg: MSG = std::mem::zeroed();
 
                 DRAG.with(|cell| {
-                    cell.borrow_mut().cur_pos = POINT {
-                        x: init_x,
-                        y: init_y,
-                    };
+                    cell.borrow_mut().gesture.set_pos(init_x, init_y);
                 });
 
                 loop {
-                    while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+                    while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
@@ -645,7 +696,8 @@ mod win_btn {
                         continue;
                     }
 
-                    // Update hover off when cursor leaves button bounds
+                    // Update hover state and keep fast dragging working even when a
+                    // non-foreground WS_EX_NOACTIVATE window cannot retain global capture.
                     if visible {
                         let mut cur = POINT { x: 0, y: 0 };
                         let mut rc = RECT {
@@ -660,13 +712,79 @@ mod win_btn {
                             && cur.x <= rc.right
                             && cur.y >= rc.top
                             && cur.y <= rc.bottom;
-                        DRAG.with(|cell| {
-                            let mut d = cell.borrow_mut();
-                            if d.hovered != inside && !d.pressed {
-                                d.hovered = inside;
-                                d.visual_dirty = true;
+
+                        let is_pressed = DRAG.with(|cell| cell.borrow().gesture.pressed);
+                        if is_pressed {
+                            if primary_mouse_button_down() {
+                                let move_to = DRAG.with(|cell| {
+                                    let mut d = cell.borrow_mut();
+                                    d.gesture.up_poll_misses = 0;
+                                    d.gesture.on_mouse_move((cur.x, cur.y))
+                                });
+                                if let Some((nx, ny)) = move_to {
+                                    let (cx, cy) = clamp_to_work_area(nx, ny);
+                                    let changed = DRAG.with(|cell| {
+                                        let mut d = cell.borrow_mut();
+                                        let prev = d.gesture.cur_pos;
+                                        d.gesture.set_pos(cx, cy);
+                                        prev != (cx, cy)
+                                    });
+                                    if changed {
+                                        SetWindowPos(
+                                            hwnd,
+                                            HWND_TOPMOST,
+                                            cx,
+                                            cy,
+                                            0,
+                                            0,
+                                            SWP_NOSIZE | SWP_NOACTIVATE,
+                                        );
+                                    }
+                                }
+                            } else if !inside {
+                                // Mouse released while cursor was outside the window (no WM_LBUTTONUP
+                                // because a non-foreground WS_EX_NOACTIVATE window cannot retain global capture).
+                                // Wait 3 loop ticks (~30ms) after PeekMessageW so any in-flight WM_LBUTTONUP wins first.
+                                let fallback_ev = DRAG.with(|cell| {
+                                    let mut d = cell.borrow_mut();
+                                    d.gesture.up_poll_misses =
+                                        d.gesture.up_poll_misses.saturating_add(1);
+                                    if d.gesture.up_poll_misses >= 3 {
+                                        let was_dragged = d.gesture.dragged;
+                                        let action = d.gesture.on_mouse_up();
+                                        d.visual_dirty = true;
+                                        if was_dragged {
+                                            action.and_then(|act| {
+                                                d.on_event.as_ref().map(|cb| (cb.clone(), act))
+                                            })
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                });
+                                let finished = DRAG.with(|cell| !cell.borrow().gesture.pressed);
+                                if finished {
+                                    ReleaseCapture();
+                                    if let Some((cb, action)) = fallback_ev {
+                                        cb(action);
+                                    }
+                                }
+                            } else {
+                                DRAG.with(|cell| {
+                                    cell.borrow_mut().gesture.up_poll_misses = 0;
+                                });
                             }
-                        });
+                        } else {
+                            DRAG.with(|cell| {
+                                let mut d = cell.borrow_mut();
+                                if d.hovered != inside {
+                                    d.hovered = inside;
+                                    d.visual_dirty = true;
+                                }
+                            });
+                        }
                     }
 
                     // Apply explicit position update (initial load or Reset position)
@@ -678,7 +796,7 @@ mod win_btn {
                         };
                         DRAG.with(|cell| {
                             let mut d = cell.borrow_mut();
-                            d.cur_pos = POINT { x: px, y: py };
+                            d.gesture.set_pos(px, py);
                             d.visual_dirty = true;
                         });
                         SetWindowPos(
@@ -701,7 +819,15 @@ mod win_btn {
                         let mut d = cell.borrow_mut();
                         let ld = d.visual_dirty;
                         d.visual_dirty = false;
-                        (d.hovered, d.pressed, d.cur_pos, ld)
+                        (
+                            d.hovered,
+                            d.gesture.pressed,
+                            POINT {
+                                x: d.gesture.cur_pos.0,
+                                y: d.gesture.cur_pos.1,
+                            },
+                            ld,
+                        )
                     });
 
                     let need_redraw = !visible || is_animated || state_dirty || local_dirty;
@@ -757,7 +883,14 @@ mod win_btn {
                         );
                     }
 
-                    thread::sleep(Duration::from_millis(if is_animated { 16 } else { 30 }));
+                    let sleep_ms = if pressed {
+                        10
+                    } else if is_animated {
+                        16
+                    } else {
+                        30
+                    };
+                    thread::sleep(Duration::from_millis(sleep_ms));
                 }
 
                 #[allow(unreachable_code)]
@@ -791,5 +924,37 @@ mod tests {
             // Outer corner must remain transparent
             assert_eq!(buf[3], 0);
         }
+    }
+
+    #[test]
+    fn click_fires_toggle_even_when_release_capture_triggers_capture_changed() {
+        let mut g = DragGestureState::default();
+        g.on_mouse_down((500, 500), (470, 470));
+        // Small hand jitter within threshold must still count as click
+        assert_eq!(g.on_mouse_move((505, 496)), None);
+        // Mouse-up reads gesture BEFORE ReleaseCapture() invokes WM_CAPTURECHANGED
+        assert_eq!(g.on_mouse_up(), Some(FloatingButtonEvent::ToggleRecording));
+        // Simulated synchronous WM_CAPTURECHANGED from ReleaseCapture() must be a no-op
+        assert!(!g.on_capture_changed());
+        // Stray second mouse-up must not double-trigger
+        assert_eq!(g.on_mouse_up(), None);
+    }
+
+    #[test]
+    fn drag_moves_and_saves_position_without_toggling() {
+        let mut g = DragGestureState::default();
+        g.on_mouse_down((500, 500), (470, 470));
+        assert_eq!(g.on_mouse_move((520, 485)), Some((490, 455)));
+        g.set_pos(490, 455);
+        assert_eq!(g.on_mouse_up(), Some(FloatingButtonEvent::Moved(490, 455)));
+        assert!(!g.on_capture_changed());
+    }
+
+    #[test]
+    fn external_capture_loss_before_mouse_up_cancels_click() {
+        let mut g = DragGestureState::default();
+        g.on_mouse_down((500, 500), (470, 470));
+        assert!(g.on_capture_changed());
+        assert_eq!(g.on_mouse_up(), None);
     }
 }

@@ -1499,6 +1499,7 @@ fn spawn_core_worker(
                         let _ = tx_btn.send(CoreCommand::ToggleRecordingManual);
                     }
                     FloatingButtonEvent::Moved(x, y) => {
+                        diag::log(format!("Floating button moved -> ({x}, {y})"));
                         let _ = tx_btn.send(CoreCommand::FloatingButtonMoved(x, y));
                     }
                 },
@@ -1730,6 +1731,7 @@ fn spawn_core_worker(
                     CoreCommand::Tray(TrayAction::ShowSettings) => {}
                     CoreCommand::Tray(TrayAction::ToggleRecording)
                     | CoreCommand::ToggleRecordingManual => {
+                        diag::log(format!("ToggleRecordingManual received (phase={phase:?})"));
                         if phase == DictationPhase::Recording {
                             finish_recording(
                                 &mut phase,
