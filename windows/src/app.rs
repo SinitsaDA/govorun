@@ -1,6 +1,6 @@
 use crate::audio::AudioRecorder;
 use crate::autostart;
-use crate::clipboard;
+use crate::clipboard::{self, InsertOutcome};
 use crate::diag;
 use crate::engine::{LoadedEngineMeta, TinyAsrEngine};
 use crate::hotkey::{HotkeyEvent, HotkeyMonitor};
@@ -99,6 +99,7 @@ pub struct GovorunApp {
     shared: Arc<Mutex<SharedUiState>>,
     cmd_tx: Sender<CoreCommand>,
     should_quit: Arc<AtomicBool>,
+    window_visible: Arc<AtomicBool>,
     hwnd_raw: Arc<AtomicIsize>,
     _tray: Option<TrayController>,
     synced_tray_status: String,
@@ -119,8 +120,11 @@ impl GovorunApp {
         configure_fonts(&cc.egui_ctx);
         configure_visuals(&cc.egui_ctx);
 
-        let hwnd_raw = Arc::new(AtomicIsize::new(extract_hwnd(cc)));
+        let raw_hwnd = extract_hwnd(cc);
+        clipboard::set_owner_hwnd(raw_hwnd);
+        let hwnd_raw = Arc::new(AtomicIsize::new(raw_hwnd));
         let should_quit = Arc::new(AtomicBool::new(false));
+        let window_visible = Arc::new(AtomicBool::new(!start_minimized));
         let store = SettingsStore::load();
         let initial_settings = store.settings.clone();
         let initial_history = store.history.clone();
@@ -157,6 +161,7 @@ impl GovorunApp {
         let ctx_for_tray = egui_ctx.clone();
         let cmd_for_tray = cmd_tx.clone();
         let quit_for_tray = should_quit.clone();
+        let visible_for_tray = window_visible.clone();
 
         // Forward tray events to CoreCommand + immediate Win32 wake for ShowSettings/Quit
         thread::Builder::new()
@@ -165,11 +170,15 @@ impl GovorunApp {
                 while let Ok(action) = tray_rx.recv() {
                     match action {
                         TrayAction::ShowSettings => {
+                            visible_for_tray.store(true, Ordering::SeqCst);
                             win_util::show_window(hwnd_for_tray.load(Ordering::SeqCst));
+                            ctx_for_tray.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            ctx_for_tray.send_viewport_cmd(egui::ViewportCommand::Focus);
                             ctx_for_tray.request_repaint();
                         }
                         TrayAction::Quit => {
                             quit_for_tray.store(true, Ordering::SeqCst);
+                            visible_for_tray.store(true, Ordering::SeqCst);
                             let _ = cmd_for_tray.send(CoreCommand::Tray(TrayAction::Quit));
                             win_util::post_close(hwnd_for_tray.load(Ordering::SeqCst));
                             ctx_for_tray.request_repaint();
@@ -196,6 +205,7 @@ impl GovorunApp {
             cmd_tx.clone(),
             cmd_rx,
             egui_ctx.clone(),
+            window_visible.clone(),
         );
 
         let logo_texture = load_logo_texture(&cc.egui_ctx);
@@ -204,6 +214,7 @@ impl GovorunApp {
             shared,
             cmd_tx,
             should_quit,
+            window_visible,
             hwnd_raw,
             _tray: tray,
             synced_tray_status: String::new(),
@@ -223,35 +234,53 @@ impl eframe::App for GovorunApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.start_minimized && !self.minimized_applied {
             self.minimized_applied = true;
+            self.window_visible.store(false, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             win_util::hide_window(self.hwnd_raw.load(Ordering::SeqCst));
+            return;
         }
 
         // Intercept window close (X button): minimize to system tray unless explicit Quit
         if ctx.input(|i| i.viewport().close_requested()) {
             if !self.should_quit.load(Ordering::SeqCst) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.window_visible.store(false, Ordering::SeqCst);
                 win_util::hide_window(self.hwnd_raw.load(Ordering::SeqCst));
                 return;
             }
         }
 
-        let (snap, tray_status, tray_rec) = {
+        // Keep tray status synced even while the Settings window is hidden
+        let tray_pair = self
+            .shared
+            .lock()
+            .ok()
+            .map(|guard| (guard.last_tray_status.clone(), guard.last_tray_recording));
+        if let Some((tray_status, tray_rec)) = tray_pair {
+            if self.synced_tray_status != tray_status || self.synced_tray_recording != tray_rec {
+                if let Some(tray) = &self._tray {
+                    tray.set_status(&tray_status, tray_rec);
+                }
+                self.synced_tray_status = tray_status;
+                self.synced_tray_recording = tray_rec;
+            }
+        }
+
+        // Guard against eframe/winit hidden-window no-VSync 100% CPU spin on Windows
+        let visible = win_util::is_window_visible(self.hwnd_raw.load(Ordering::SeqCst));
+        self.window_visible.store(visible, Ordering::SeqCst);
+        if !visible && !self.should_quit.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(80));
+            return;
+        }
+
+        let snap = {
             let Ok(guard) = self.shared.lock() else {
                 return;
             };
-            (
-                UiSnapshot::from(&*guard),
-                guard.last_tray_status.clone(),
-                guard.last_tray_recording,
-            )
+            UiSnapshot::from(&*guard)
         };
-        if self.synced_tray_status != tray_status || self.synced_tray_recording != tray_rec {
-            if let Some(tray) = &self._tray {
-                tray.set_status(&tray_status, tray_rec);
-            }
-            self.synced_tray_status = tray_status;
-            self.synced_tray_recording = tray_rec;
-        }
 
         // Top header bar
         egui::TopBottomPanel::top("header_bar")
@@ -1170,6 +1199,7 @@ fn spawn_core_worker(
     cmd_tx: Sender<CoreCommand>,
     cmd_rx: mpsc::Receiver<CoreCommand>,
     egui_ctx: egui::Context,
+    window_visible: Arc<AtomicBool>,
 ) {
     thread::Builder::new()
         .name("govorun-core".into())
@@ -1203,14 +1233,21 @@ fn spawn_core_worker(
                              phase: &DictationPhase,
                              msg: String,
                              tray_status: String,
-                             ctx: &egui::Context| {
+                             ctx: &egui::Context,
+                             win_vis: &Arc<AtomicBool>| {
+                let mut tray_changed = false;
                 if let Ok(mut st) = shared.lock() {
+                    let rec = *phase == DictationPhase::Recording;
+                    tray_changed =
+                        st.last_tray_status != tray_status || st.last_tray_recording != rec;
                     st.phase = phase.clone();
                     st.status_message = msg;
                     st.last_tray_status = tray_status;
-                    st.last_tray_recording = *phase == DictationPhase::Recording;
+                    st.last_tray_recording = rec;
                 }
-                ctx.request_repaint();
+                if tray_changed || win_vis.load(Ordering::Relaxed) {
+                    ctx.request_repaint();
+                }
             };
 
             let start_recording = |phase: &mut DictationPhase,
@@ -1219,7 +1256,8 @@ fn spawn_core_worker(
                                    hotkey: &HotkeyMonitor,
                                    cfg: &StoredSettings,
                                    shared: &Arc<Mutex<SharedUiState>>,
-                                   ctx: &egui::Context| {
+                                   ctx: &egui::Context,
+                                   win_vis: &Arc<AtomicBool>| {
                 if *phase != DictationPhase::Idle {
                     return;
                 }
@@ -1243,6 +1281,7 @@ fn spawn_core_worker(
                             "Запись речи…".into(),
                             "запись речи…".into(),
                             ctx,
+                            win_vis,
                         );
                     }
                     Err(err) => {
@@ -1256,6 +1295,7 @@ fn spawn_core_worker(
                             format!("Ошибка микрофона: {err}"),
                             "ошибка микрофона".into(),
                             ctx,
+                            win_vis,
                         );
                     }
                 }
@@ -1269,7 +1309,8 @@ fn spawn_core_worker(
                                     engine: &TinyAsrEngine,
                                     cmd_tx: &Sender<CoreCommand>,
                                     shared: &Arc<Mutex<SharedUiState>>,
-                                    ctx: &egui::Context| {
+                                    ctx: &egui::Context,
+                                    win_vis: &Arc<AtomicBool>| {
                 if *phase != DictationPhase::Recording {
                     return;
                 }
@@ -1287,6 +1328,7 @@ fn spawn_core_worker(
                         format!("Слишком короткая запись ({duration_sec:.2} с) — удерживайте клавишу во время речи"),
                         "готов".into(),
                         ctx,
+                        win_vis,
                     );
                     return;
                 }
@@ -1308,6 +1350,7 @@ fn spawn_core_worker(
                     "Распознавание…".into(),
                     "распознавание…".into(),
                     ctx,
+                    win_vis,
                 );
 
                 let eng = engine.clone();
@@ -1315,13 +1358,16 @@ fn spawn_core_worker(
                 let beam = cfg.beam_width;
                 let tx = cmd_tx.clone();
                 let ctx_bg = ctx.clone();
+                let vis_bg = win_vis.clone();
                 thread::spawn(move || {
                     let result = eng.transcribe(&samples, &langs, beam);
                     let _ = tx.send(CoreCommand::TranscriptionDone {
                         result,
                         duration_sec,
                     });
-                    ctx_bg.request_repaint();
+                    if vis_bg.load(Ordering::Relaxed) {
+                        ctx_bg.request_repaint();
+                    }
                 });
             };
 
@@ -1346,6 +1392,7 @@ fn spawn_core_worker(
                                 &cmd_tx,
                                 &shared,
                                 &egui_ctx,
+                                &window_visible,
                             );
                         } else if phase == DictationPhase::Idle {
                             start_recording(
@@ -1356,12 +1403,19 @@ fn spawn_core_worker(
                                 &store.settings,
                                 &shared,
                                 &egui_ctx,
+                                &window_visible,
                             );
                         }
+                    }
+                    CoreCommand::Hotkey(HotkeyEvent::HookVerified { injected }) => {
+                        diag::log(format!(
+                            "Hotkey hook active: first key received (injected={injected})"
+                        ));
                     }
                     CoreCommand::Hotkey(ev) => {
                         diag::log(format!("Hotkey event: {ev:?} (phase={phase:?})"));
                         match ev {
+                        HotkeyEvent::HookVerified { .. } => {}
                         HotkeyEvent::TriggerDown => match store.settings.trigger_mode {
                             TriggerMode::Hold => {
                                 if phase == DictationPhase::Idle {
@@ -1373,6 +1427,7 @@ fn spawn_core_worker(
                                         &store.settings,
                                         &shared,
                                         &egui_ctx,
+                                        &window_visible,
                                     );
                                 }
                             }
@@ -1386,6 +1441,7 @@ fn spawn_core_worker(
                                         &store.settings,
                                         &shared,
                                         &egui_ctx,
+                                        &window_visible,
                                     );
                                 } else if phase == DictationPhase::Recording {
                                     finish_recording(
@@ -1398,6 +1454,7 @@ fn spawn_core_worker(
                                         &cmd_tx,
                                         &shared,
                                         &egui_ctx,
+                                        &window_visible,
                                     );
                                 }
                             }
@@ -1416,6 +1473,7 @@ fn spawn_core_worker(
                                     &cmd_tx,
                                     &shared,
                                     &egui_ctx,
+                                    &window_visible,
                                 );
                             }
                         }
@@ -1434,6 +1492,7 @@ fn spawn_core_worker(
                                     "Запись отменена".into(),
                                     "готов".into(),
                                     &egui_ctx,
+                                    &window_visible,
                                 );
                             }
                         }
@@ -1484,6 +1543,7 @@ fn spawn_core_worker(
                             format!("Загрузка модели {model_id}…"),
                             "загрузка модели…".into(),
                             &egui_ctx,
+                            &window_visible,
                         );
                         let (asr_path, vad_path) = {
                             let guard = shared.lock().ok();
@@ -1499,6 +1559,7 @@ fn spawn_core_worker(
                         let eng = engine.clone();
                         let tx = cmd_tx.clone();
                         let ctx_bg = egui_ctx.clone();
+                        let vis_bg = window_visible.clone();
                         thread::spawn(move || {
                             let res = match (asr_path, vad_path) {
                                 (Some(asr), Some(vad)) => eng.load_models(&model_id, &asr, &vad),
@@ -1507,7 +1568,9 @@ fn spawn_core_worker(
                                 )),
                             };
                             let _ = tx.send(CoreCommand::EngineLoaded(res));
-                            ctx_bg.request_repaint();
+                            if vis_bg.load(Ordering::Relaxed) {
+                                ctx_bg.request_repaint();
+                            }
                         });
                     }
                     CoreCommand::EngineLoaded(res) => match res {
@@ -1540,6 +1603,7 @@ fn spawn_core_worker(
                                 ),
                                 "готов".into(),
                                 &egui_ctx,
+                                &window_visible,
                             );
                         }
                         Err(err) => {
@@ -1550,6 +1614,7 @@ fn spawn_core_worker(
                                 format!("Ошибка модели: {err}"),
                                 "ошибка модели".into(),
                                 &egui_ctx,
+                                &window_visible,
                             );
                         }
                     },
@@ -1573,6 +1638,7 @@ fn spawn_core_worker(
                                         "Речь не распознана".into(),
                                         "готов".into(),
                                         &egui_ctx,
+                                        &window_visible,
                                     );
                                 } else {
                                     let rec = DictationRecord {
@@ -1594,21 +1660,40 @@ fn spawn_core_worker(
                                         tr.detected_language,
                                         text.chars().count()
                                     ));
-                                    clipboard::insert_text(
+                                    let outcome = clipboard::insert_text(
                                         &text,
                                         store.settings.copy_only,
                                         store.settings.restore_clipboard,
                                     );
                                     hud.hide();
-                                    update_ui(
-                                        &shared,
-                                        &phase,
-                                        format!(
+                                    let status = match outcome {
+                                        InsertOutcome::Pasted => format!(
                                             "Готово за {} мс ({})",
                                             tr.elapsed_ms, tr.detected_language
                                         ),
+                                        InsertOutcome::CopiedOnly => format!(
+                                            "Скопировано в буфер за {} мс ({})",
+                                            tr.elapsed_ms, tr.detected_language
+                                        ),
+                                        InsertOutcome::KeptInClipboardSelfWindow => format!(
+                                            "В буфере ({} мс) — переключитесь в нужное окно и нажмите Ctrl+V",
+                                            tr.elapsed_ms
+                                        ),
+                                        InsertOutcome::KeptInClipboardElevatedTarget => {
+                                            "Окно от Администратора — текст оставлен в буфере (вставьте Ctrl+V)".into()
+                                        }
+                                        InsertOutcome::ClipboardFailed => format!(
+                                            "Распознано ({} мс), но буфер обмена занят",
+                                            tr.elapsed_ms
+                                        ),
+                                    };
+                                    update_ui(
+                                        &shared,
+                                        &phase,
+                                        status,
                                         "готов".into(),
                                         &egui_ctx,
+                                        &window_visible,
                                     );
                                 }
                             }
@@ -1623,6 +1708,7 @@ fn spawn_core_worker(
                                     format!("Ошибка распознавания: {err}"),
                                     "ошибка".into(),
                                     &egui_ctx,
+                                    &window_visible,
                                 );
                             }
                         }

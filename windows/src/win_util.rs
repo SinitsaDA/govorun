@@ -11,8 +11,8 @@ mod imp {
     };
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
-        WM_CLOSE,
+        FindWindowW, IsWindowVisible, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW,
+        SetForegroundWindow, ShowWindow, WM_CLOSE,
     };
 
     fn wide_null(s: &str) -> Vec<u16> {
@@ -79,6 +79,13 @@ mod imp {
         }
     }
 
+    pub fn is_window_visible(hwnd_raw: isize) -> bool {
+        if hwnd_raw == 0 {
+            return true;
+        }
+        unsafe { IsWindowVisible(hwnd_raw as HWND) != 0 }
+    }
+
     pub fn post_close(hwnd_raw: isize) {
         if hwnd_raw == 0 {
             return;
@@ -101,7 +108,10 @@ mod imp {
 
     pub fn show_window(_hwnd_raw: isize) {}
     pub fn hide_window(_hwnd_raw: isize) {}
+    pub fn is_window_visible(_hwnd_raw: isize) -> bool {
+        true
+    }
     pub fn post_close(_hwnd_raw: isize) {}
 }
 
-pub use imp::{acquire_single_instance, hide_window, post_close, show_window};
+pub use imp::{acquire_single_instance, hide_window, is_window_visible, post_close, show_window};

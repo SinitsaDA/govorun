@@ -1,11 +1,30 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertOutcome {
+    CopiedOnly,
+    Pasted,
+    KeptInClipboardSelfWindow,
+    KeptInClipboardElevatedTarget,
+    ClipboardFailed,
+}
+
 #[cfg(windows)]
 mod imp {
+    use super::InsertOutcome;
     use crate::diag;
+    use crate::hotkey::GOVORUN_KEY_EXTRA_INFO;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::thread;
     use std::time::Duration;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, GlobalFree, HANDLE, HWND,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
         OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -13,21 +32,45 @@ mod imp {
     use windows_sys::Win32::System::Memory::{
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
     };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-        KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CONTROL, VK_LCONTROL,
-        VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+        KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_LCONTROL, VK_LMENU,
+        VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
     };
 
     const CF_UNICODETEXT: u32 = 13;
+
+    static OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
+    static SELF_ELEVATED: OnceLock<bool> = OnceLock::new();
+
+    pub fn set_owner_hwnd(hwnd: isize) {
+        OWNER_HWND.store(hwnd, Ordering::SeqCst);
+    }
+
+    fn owner_hwnd() -> HWND {
+        let raw = OWNER_HWND.load(Ordering::SeqCst);
+        if raw == 0 {
+            ptr::null_mut()
+        } else {
+            raw as HWND
+        }
+    }
 
     fn wide_null(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }
 
     fn open_clipboard_retry() -> bool {
-        for _ in 0..10 {
-            if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+        let owner = owner_hwnd();
+        for attempt in 0..10 {
+            let hwnd = if attempt < 6 { owner } else { ptr::null_mut() };
+            if unsafe { OpenClipboard(hwnd) } != 0 {
                 return true;
             }
             thread::sleep(Duration::from_millis(12));
@@ -35,19 +78,32 @@ mod imp {
         false
     }
 
-    unsafe fn set_raw_format(format: u32, bytes: &[u8]) {
+    unsafe fn set_raw_format(format: u32, bytes: &[u8]) -> bool {
         let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
         if hmem.is_null() {
-            return;
+            diag::log(format!("ERROR: GlobalAlloc failed for clipboard fmt={format}"));
+            return false;
         }
         let dst = unsafe { GlobalLock(hmem) } as *mut u8;
-        if !dst.is_null() {
-            unsafe {
-                ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
-                GlobalUnlock(hmem);
-                SetClipboardData(format, hmem);
+        if dst.is_null() {
+            unsafe { GlobalFree(hmem) };
+            diag::log(format!("ERROR: GlobalLock failed for clipboard fmt={format}"));
+            return false;
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+            GlobalUnlock(hmem);
+            let res = SetClipboardData(format, hmem);
+            if res.is_null() {
+                let err = GetLastError();
+                GlobalFree(hmem);
+                diag::log(format!(
+                    "ERROR: SetClipboardData(fmt={format}) failed (err={err})"
+                ));
+                return false;
             }
         }
+        true
     }
 
     unsafe fn read_raw_format(format: u32) -> Option<Vec<u8>> {
@@ -102,7 +158,7 @@ mod imp {
         unsafe {
             EmptyClipboard();
             for (fmt, bytes) in snapshot.items {
-                set_raw_format(fmt, &bytes);
+                let _ = set_raw_format(fmt, &bytes);
             }
             CloseClipboard();
         }
@@ -119,7 +175,10 @@ mod imp {
 
         unsafe {
             EmptyClipboard();
-            set_raw_format(CF_UNICODETEXT, bytes);
+            if !set_raw_format(CF_UNICODETEXT, bytes) {
+                CloseClipboard();
+                return None;
+            }
 
             if transient {
                 // Prevent Windows 10/11 Clipboard History (Win+V) and Cloud Clipboard from storing transient dictation
@@ -134,13 +193,13 @@ mod imp {
                 );
                 let zero = 0u32.to_le_bytes();
                 if exclude_fmt != 0 {
-                    set_raw_format(exclude_fmt, &zero);
+                    let _ = set_raw_format(exclude_fmt, &zero);
                 }
                 if history_fmt != 0 {
-                    set_raw_format(history_fmt, &zero);
+                    let _ = set_raw_format(history_fmt, &zero);
                 }
                 if cloud_fmt != 0 {
-                    set_raw_format(cloud_fmt, &zero);
+                    let _ = set_raw_format(cloud_fmt, &zero);
                 }
             }
             CloseClipboard();
@@ -150,6 +209,88 @@ mod imp {
 
     pub fn copy_to_clipboard(text: &str) {
         let _ = write_unicode_text(text, false);
+    }
+
+    fn is_handle_elevated(process_handle: HANDLE) -> Option<bool> {
+        unsafe {
+            let mut token: HANDLE = ptr::null_mut();
+            if OpenProcessToken(process_handle, TOKEN_QUERY, &mut token) == 0 {
+                return None;
+            }
+            let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+            let mut ret_len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                &mut elevation as *mut _ as *mut core::ffi::c_void,
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            );
+            CloseHandle(token);
+            if ok != 0 {
+                Some(elevation.TokenIsElevated != 0)
+            } else {
+                None
+            }
+        }
+    }
+
+    fn is_self_elevated() -> bool {
+        *SELF_ELEVATED.get_or_init(|| unsafe {
+            is_handle_elevated(GetCurrentProcess()).unwrap_or(false)
+        })
+    }
+
+    fn is_target_pid_elevated_blocked(pid: u32) -> bool {
+        if pid == 0 || is_self_elevated() {
+            return false;
+        }
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return GetLastError() == ERROR_ACCESS_DENIED;
+            }
+            let elevated = is_handle_elevated(h).unwrap_or(false);
+            CloseHandle(h);
+            elevated
+        }
+    }
+
+    fn window_class_name(hwnd: HWND) -> String {
+        if hwnd.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 128];
+        let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
+
+    struct ForegroundInfo {
+        is_self_window: bool,
+        is_elevated_blocked: bool,
+        class_name: String,
+    }
+
+    fn inspect_foreground() -> ForegroundInfo {
+        unsafe {
+            let fg = GetForegroundWindow();
+            let our = owner_hwnd();
+            let is_self_window = !fg.is_null() && !our.is_null() && fg == our;
+            let mut pid = 0u32;
+            if !fg.is_null() {
+                GetWindowThreadProcessId(fg, &mut pid);
+            }
+            let is_elevated_blocked = !is_self_window && is_target_pid_elevated_blocked(pid);
+            let class_name = window_class_name(fg);
+            ForegroundInfo {
+                is_self_window,
+                is_elevated_blocked,
+                class_name,
+            }
+        }
     }
 
     fn make_key_input(vk: u16, key_up: bool) -> INPUT {
@@ -170,7 +311,7 @@ mod imp {
                     wScan: scan,
                     dwFlags: flags,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: GOVORUN_KEY_EXTRA_INFO,
                 },
             },
         }
@@ -180,7 +321,7 @@ mod imp {
         unsafe { SendInput(1, &inp, std::mem::size_of::<INPUT>() as i32) }
     }
 
-    fn send_ctrl_v() {
+    fn send_ctrl_v(target_class: &str) -> bool {
         // Release ONLY modifiers that are genuinely still physically held down.
         // Never send stray Alt/Menu key-up events, which would focus the foreground Menu Bar!
         let mut released = 0u32;
@@ -200,62 +341,104 @@ mod imp {
             }
         }
         if released > 0 {
-            thread::sleep(Duration::from_millis(12));
+            thread::sleep(Duration::from_millis(15));
         }
 
-        let s1 = send_single(make_key_input(VK_CONTROL, false));
-        thread::sleep(Duration::from_millis(12));
+        let s1 = send_single(make_key_input(VK_LCONTROL, false));
+        thread::sleep(Duration::from_millis(15));
         let s2 = send_single(make_key_input(b'V' as u16, false));
-        thread::sleep(Duration::from_millis(12));
+        thread::sleep(Duration::from_millis(15));
         let s3 = send_single(make_key_input(b'V' as u16, true));
-        thread::sleep(Duration::from_millis(10));
-        let s4 = send_single(make_key_input(VK_CONTROL, true));
-        if s1 + s2 + s3 + s4 < 4 {
+        thread::sleep(Duration::from_millis(12));
+        let s4 = send_single(make_key_input(VK_LCONTROL, true));
+        let total = s1 + s2 + s3 + s4;
+        if total < 4 {
             diag::log(format!(
-                "WARN: SendInput(Ctrl+V) partial send ({s1},{s2},{s3},{s4}) — target window may be elevated (Admin)"
+                "WARN: SendInput(Ctrl+V) partial send ({s1},{s2},{s3},{s4}) to class='{target_class}' — target window may be elevated (Admin)"
             ));
+            false
+        } else {
+            diag::log(format!("Paste sent (Ctrl+V) to class='{target_class}'"));
+            true
         }
     }
 
-    pub fn insert_text(text: &str, copy_only: bool, restore_clipboard: bool) {
+    pub fn insert_text(text: &str, copy_only: bool, restore_clipboard: bool) -> InsertOutcome {
         if copy_only {
-            copy_to_clipboard(text);
-            diag::log("Copied text to clipboard (copy_only=true)");
-            return;
-        }
-
-        let snapshot = if restore_clipboard {
-            Some(capture_snapshot())
-        } else {
-            None
-        };
-
-        let seq = write_unicode_text(text, restore_clipboard);
-        if seq.is_none() {
-            return;
-        }
-
-        thread::spawn(move || {
-            // Brief settle time so target app observes updated clipboard
-            thread::sleep(Duration::from_millis(35));
-            send_ctrl_v();
-
-            if let (Some(snap), Some(expected_seq)) = (snapshot, seq) {
-                // Generous delay for Electron/Chromium/Office apps to finish pasting
-                thread::sleep(Duration::from_millis(550));
-                let now_seq = unsafe { GetClipboardSequenceNumber() };
-                if now_seq == expected_seq {
-                    restore_snapshot(snap);
-                }
+            if write_unicode_text(text, false).is_some() {
+                diag::log("Copied text to clipboard (copy_only=true)");
+                InsertOutcome::CopiedOnly
+            } else {
+                InsertOutcome::ClipboardFailed
             }
-        });
+        } else {
+            let fg = inspect_foreground();
+            if fg.is_self_window {
+                if write_unicode_text(text, false).is_some() {
+                    diag::log(
+                        "Paste skipped: Govorun window is focused — text kept in clipboard",
+                    );
+                    return InsertOutcome::KeptInClipboardSelfWindow;
+                }
+                return InsertOutcome::ClipboardFailed;
+            }
+            if fg.is_elevated_blocked {
+                if write_unicode_text(text, false).is_some() {
+                    diag::log(format!(
+                        "Paste skipped: foreground window (class='{}') is elevated (Admin) — text kept in clipboard",
+                        fg.class_name
+                    ));
+                    return InsertOutcome::KeptInClipboardElevatedTarget;
+                }
+                return InsertOutcome::ClipboardFailed;
+            }
+
+            let snapshot = if restore_clipboard {
+                Some(capture_snapshot())
+            } else {
+                None
+            };
+
+            let seq = write_unicode_text(text, restore_clipboard);
+            if seq.is_none() {
+                return InsertOutcome::ClipboardFailed;
+            }
+
+            let target_class = fg.class_name;
+            thread::spawn(move || {
+                // Brief settle time so target app observes updated clipboard
+                thread::sleep(Duration::from_millis(40));
+                let sent_ok = send_ctrl_v(&target_class);
+
+                if sent_ok {
+                    if let (Some(snap), Some(expected_seq)) = (snapshot, seq) {
+                        // Generous delay for WinUI3/Electron/Chromium/Office apps to finish pasting
+                        thread::sleep(Duration::from_millis(600));
+                        let now_seq = unsafe { GetClipboardSequenceNumber() };
+                        if now_seq == expected_seq {
+                            restore_snapshot(snap);
+                        }
+                    }
+                }
+            });
+            InsertOutcome::Pasted
+        }
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
+    use super::InsertOutcome;
+
+    pub fn set_owner_hwnd(_hwnd: isize) {}
     pub fn copy_to_clipboard(_text: &str) {}
-    pub fn insert_text(_text: &str, _copy_only: bool, _restore_clipboard: bool) {}
+    pub fn insert_text(_text: &str, copy_only: bool, _restore_clipboard: bool) -> InsertOutcome {
+        if copy_only {
+            InsertOutcome::CopiedOnly
+        } else {
+            InsertOutcome::Pasted
+        }
+    }
 }
 
-pub use imp::{copy_to_clipboard, insert_text};
+pub use imp::{copy_to_clipboard, insert_text, set_owner_hwnd};

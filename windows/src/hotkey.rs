@@ -1,5 +1,9 @@
 use crate::settings::{HotkeySpec, TriggerMode};
 
+/// Unique `dwExtraInfo` marker placed on synthetic key events sent by Govorun itself
+/// (fits in 32-bit `usize` on x86 and 64-bit `usize` on x64).
+pub const GOVORUN_KEY_EXTRA_INFO: usize = 0x4756_524E;
+
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum HotkeyEvent {
@@ -7,6 +11,7 @@ pub enum HotkeyEvent {
     TriggerUp,
     Cancel,
     Captured(HotkeySpec),
+    HookVerified { injected: bool },
 }
 
 #[cfg(windows)]
@@ -22,8 +27,8 @@ mod imp {
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
-        VK_RMENU, VK_RSHIFT, VK_RWIN,
+        GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+        VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW,
@@ -58,6 +63,11 @@ mod imp {
     static HOOK_STATE: OnceLock<Mutex<HookState>> = OnceLock::new();
     static EVENT_TX: OnceLock<Mutex<Option<Sender<HotkeyEvent>>>> = OnceLock::new();
     static STARTED: AtomicBool = AtomicBool::new(false);
+    static FIRST_KEY_LOGGED: AtomicBool = AtomicBool::new(false);
+
+    const LLKHF_EXTENDED: u32 = 0x01;
+    const LLKHF_INJECTED: u32 = 0x10;
+    const LLKHF_ALTDOWN: u32 = 0x20;
 
     fn state() -> &'static Mutex<HookState> {
         HOOK_STATE.get_or_init(|| Mutex::new(HookState::default()))
@@ -68,23 +78,52 @@ mod imp {
     }
 
     #[inline]
+    fn normalize_vk(vk: u32, flags: u32) -> u32 {
+        let ext = (flags & LLKHF_EXTENDED) != 0;
+        match vk {
+            x if x == VK_CONTROL as u32 => {
+                if ext {
+                    VK_RCONTROL as u32
+                } else {
+                    VK_LCONTROL as u32
+                }
+            }
+            x if x == VK_MENU as u32 => {
+                if ext {
+                    VK_RMENU as u32
+                } else {
+                    VK_LMENU as u32
+                }
+            }
+            _ => vk,
+        }
+    }
+
+    #[inline]
     fn vk_is_physically_down(vk: u16) -> bool {
         unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
     }
 
     #[inline]
     fn ctrl_down() -> bool {
-        vk_is_physically_down(VK_LCONTROL) || vk_is_physically_down(VK_RCONTROL)
+        vk_is_physically_down(VK_LCONTROL)
+            || vk_is_physically_down(VK_RCONTROL)
+            || vk_is_physically_down(VK_CONTROL)
     }
 
     #[inline]
-    fn alt_down() -> bool {
-        vk_is_physically_down(VK_LMENU) || vk_is_physically_down(VK_RMENU)
+    fn alt_down(flags: u32) -> bool {
+        vk_is_physically_down(VK_LMENU)
+            || vk_is_physically_down(VK_RMENU)
+            || vk_is_physically_down(VK_MENU)
+            || (flags & LLKHF_ALTDOWN) != 0
     }
 
     #[inline]
     fn shift_down() -> bool {
-        vk_is_physically_down(VK_LSHIFT) || vk_is_physically_down(VK_RSHIFT)
+        vk_is_physically_down(VK_LSHIFT)
+            || vk_is_physically_down(VK_RSHIFT)
+            || vk_is_physically_down(VK_SHIFT)
     }
 
     #[inline]
@@ -102,18 +141,28 @@ mod imp {
     ) -> LRESULT {
         if code >= 0 {
             let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-            // Ignore our own injected keys (e.g. SendInput Ctrl+V)
-            const LLKHF_INJECTED: u32 = 0x10;
-            if (kb.flags & LLKHF_INJECTED) != 0 {
+            // Ignore ONLY our own synthetic key events (e.g. SendInput Ctrl+V),
+            // NOT external injected keys from remote desktop (Aspia/RDP/AnyDesk)
+            // or virtual/macro keyboard drivers.
+            if kb.dwExtraInfo == GOVORUN_KEY_EXTRA_INFO {
                 return unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) };
             }
 
-            let vk = kb.vkCode;
+            let flags = kb.flags;
+            let vk = normalize_vk(kb.vkCode, flags);
             let msg = wparam as u32;
             let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
             if is_down || is_up {
+                let first_key_ev = if is_down && !FIRST_KEY_LOGGED.swap(true, Ordering::Relaxed) {
+                    Some(HotkeyEvent::HookVerified {
+                        injected: (flags & LLKHF_INJECTED) != 0,
+                    })
+                } else {
+                    None
+                };
+
                 let mut swallow = false;
                 let mut event_to_emit: Option<HotkeyEvent> = None;
 
@@ -134,7 +183,7 @@ mod imp {
                                 let captured = HotkeySpec {
                                     vk_code: vk,
                                     ctrl: ctrl_down(),
-                                    alt: alt_down(),
+                                    alt: alt_down(flags),
                                     shift: shift_down(),
                                     win: win_down(),
                                     is_modifier_only: false,
@@ -210,7 +259,7 @@ mod imp {
                                 swallow = true;
                             } else {
                                 let mods_match = ctrl_down() == st.spec.ctrl
-                                    && alt_down() == st.spec.alt
+                                    && alt_down(flags) == st.spec.alt
                                     && shift_down() == st.spec.shift
                                     && win_down() == st.spec.win;
                                 if mods_match {
@@ -232,10 +281,15 @@ mod imp {
                 }
 
                 // Send strictly AFTER dropping HOOK_STATE lock, via non-blocking channel!
-                if let Some(ev) = event_to_emit {
+                if first_key_ev.is_some() || event_to_emit.is_some() {
                     if let Ok(guard) = event_tx_slot().try_lock() {
                         if let Some(tx) = guard.as_ref() {
-                            let _ = tx.send(ev);
+                            if let Some(ev0) = first_key_ev {
+                                let _ = tx.send(ev0);
+                            }
+                            if let Some(ev) = event_to_emit {
+                                let _ = tx.send(ev);
+                            }
                         }
                     }
                 }

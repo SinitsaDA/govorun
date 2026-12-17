@@ -46,6 +46,10 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([740.0, 560.0])
         .with_min_inner_size([640.0, 480.0]);
 
+    if start_minimized {
+        viewport = viewport.with_visible(false);
+    }
+
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
     }
