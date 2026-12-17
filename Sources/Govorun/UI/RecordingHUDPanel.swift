@@ -88,108 +88,147 @@ struct VoiceAnimationView: View {
     /// 0. Telegram Dictator inspired 43x9 luminous phosphor dot-matrix oscilloscope (MIT)
     private func dictatorDotScope(t: Double, amp: Double) -> some View {
         Canvas { ctx, size in
-            let cols = size.width < 110 ? 29 : 43
-            let rows = 9
-            let pitchX = size.width / CGFloat(cols + 1)
-            let pitchY = size.height / CGFloat(rows + 1)
-            let pitch = min(pitchX, pitchY)
-            let totalW = CGFloat(cols - 1) * pitch
-            let totalH = CGFloat(rows - 1) * pitch
-            let startX = (size.width - totalW) * 0.5
-            let startY = (size.height - totalH) * 0.5
-            let midRow = Double(rows - 1) * 0.5
-            let halfRow = midRow - 0.4
-            let tau = Double.pi * 2.0
+            drawDotScope(ctx: &ctx, size: size, t: t, amp: amp)
+        }
+    }
 
-            // Warm ivory (recording) vs cool silver-blue (transcribing)
-            let baseR: Double = isTranscribing ? 0.70 : 0.86
-            let baseG: Double = isTranscribing ? 0.78 : 0.83
-            let baseB: Double = isTranscribing ? 0.90 : 0.77
-            let coreR: Double = isTranscribing ? 0.92 : 0.98
-            let coreG: Double = isTranscribing ? 0.95 : 0.96
-            let coreB: Double = isTranscribing ? 1.00 : 0.92
+    private func drawDotScope(ctx: inout GraphicsContext, size: CGSize, t: Double, amp: Double) {
+        let cols: Int = size.width < 110 ? 29 : 43
+        let rows: Int = 9
+        let pitchX: CGFloat = size.width / CGFloat(cols + 1)
+        let pitchY: CGFloat = size.height / CGFloat(rows + 1)
+        let pitch: CGFloat = min(pitchX, pitchY)
+        let totalW: CGFloat = CGFloat(cols - 1) * pitch
+        let totalH: CGFloat = CGFloat(rows - 1) * pitch
+        let startX: CGFloat = (size.width - totalW) * 0.5
+        let startY: CGFloat = (size.height - totalH) * 0.5
+        let midRow: Double = Double(rows - 1) * 0.5
+        let halfRow: Double = midRow - 0.4
+        let tau: Double = Double.pi * 2.0
 
-            let breath = 0.5 + 0.5 * sin(t * tau / 5.5)
-            let sweepX = (t * 1.15).truncatingRemainder(dividingBy: 1.4) - 0.2
+        let baseR: Double = isTranscribing ? 0.70 : 0.86
+        let baseG: Double = isTranscribing ? 0.78 : 0.83
+        let baseB: Double = isTranscribing ? 0.90 : 0.77
+        let coreR: Double = isTranscribing ? 0.92 : 0.98
+        let coreG: Double = isTranscribing ? 0.95 : 0.96
+        let coreB: Double = isTranscribing ? 1.00 : 0.92
 
-            // 4-step analytical phosphor trail for velvety CRT persistence at 60fps
-            let trailSteps = 4
-            let trailDt = 0.055
+        let breath: Double = 0.5 + 0.5 * sin(t * tau / 5.5)
+        let sweepX: Double = (t * 1.15).truncatingRemainder(dividingBy: 1.4) - 0.2
+        let trailSteps: Int = 4
+        let trailDt: Double = 0.055
 
-            for i in 0..<cols {
-                let xn = Double(i) / Double(max(1, cols - 1))
-                let own = abs(xn - 0.5) * 2.0
-                let edgeL = min(1.0, max(0.0, xn / 0.14))
-                let edgeR = min(1.0, max(0.0, (1.0 - xn) / 0.14))
-                let edgeRaw = edgeL * edgeR
-                let ends = edgeRaw * edgeRaw * (3.0 - 2.0 * edgeRaw)
-                let reach = 1.0 - 0.62 * own * own
+        for i in 0..<cols {
+            let xn: Double = Double(i) / Double(max(1, cols - 1))
+            let own: Double = abs(xn - 0.5) * 2.0
+            let edgeL: Double = min(1.0, max(0.0, xn / 0.14))
+            let edgeR: Double = min(1.0, max(0.0, (1.0 - xn) / 0.14))
+            let edgeRaw: Double = edgeL * edgeR
+            let ends: Double = edgeRaw * edgeRaw * (3.0 - 2.0 * edgeRaw)
+            let reach: Double = 1.0 - 0.62 * own * own
 
-                for j in 0..<rows {
-                    let rowNorm = abs(Double(j) - midRow) / max(midRow, 1.0)
-                    var bestLight = 0.0
-                    var instantLight = 0.0
+            for j in 0..<rows {
+                let rowNorm: Double = abs(Double(j) - midRow) / max(midRow, 1.0)
+                let (power, fresh) = computeDotScopeCell(
+                    xn: xn,
+                    own: own,
+                    ends: ends,
+                    reach: reach,
+                    row: Double(j),
+                    midRow: midRow,
+                    halfRow: halfRow,
+                    t: t,
+                    amp: amp,
+                    breath: breath,
+                    sweepX: sweepX,
+                    trailSteps: trailSteps,
+                    trailDt: trailDt
+                )
 
-                    for step in 0..<trailSteps {
-                        let dt = Double(step) * trailDt
-                        let ts = t - dt
-                        let decay = exp(-dt / 0.20)
-                        let delay = own * 0.22
-                        let localAmp = max(0.12, amp * (0.78 + 0.22 * sin((ts - delay) * 6.4)))
-                        let carrier = ts * tau * 0.78
-                        let rest = (0.52 + 0.32 * breath) * (isTranscribing ? 0.45 : 1.0)
+                let floorAlpha: Double = 0.075 * (1.0 - 0.65 * rowNorm * rowNorm)
+                let alpha: Double = floorAlpha + (0.96 - floorAlpha) * pow(power, 0.85 * (1.35 - 0.35 * fresh))
+                let dotR: CGFloat = CGFloat(0.24 + 0.17 * pow(power, 0.6)) * pitch
+                let coreMix: Double = min(0.92, power * power * 1.1) * (0.3 + 0.7 * fresh)
 
-                        for k in 0..<2 {
-                            let sign: Double = (k == 0) ? 1.0 : -1.0
-                            let phaseOff: Double = (k == 0) ? 0.2 : 2.5
-                            let spread = localAmp * (
-                                0.52 * sin(tau * 1.4 * xn - ts * 4.5 + phaseOff) +
-                                0.36 * sin(tau * 2.5 * xn - ts * 6.8 + phaseOff * 1.7) +
-                                0.22 * sin(tau * 3.9 * xn - ts * 9.2 + phaseOff * 2.3)
-                            )
-                            let helix = (rest + halfRow * 0.58 * localAmp * reach) * sin(tau * 1.65 * xn - carrier)
-                            let yOff = halfRow * tanh((helix + halfRow * 0.68 * spread * reach) / halfRow) * ends
-                            let yStrand = midRow - sign * yOff
-                            let dy = Double(j) - yStrand
-                            let onBeam = exp(-(dy * dy) / 0.34)
-                            var br = (0.35 + 0.65 * min(localAmp * 1.7, 1.0)) * (0.45 + 0.55 * ends)
-                            if isTranscribing {
-                                let sh = exp(-pow((xn - sweepX) * 4.5, 2.0))
-                                br = min(1.25, br * 0.65 + sh * 0.95)
-                            }
-                            let lit = onBeam * br * decay
-                            if step == 0 {
-                                instantLight = max(instantLight, lit)
-                            }
-                            bestLight = max(bestLight, lit)
-                        }
-                    }
+                let rCol: Double = baseR + (coreR - baseR) * coreMix
+                let gCol: Double = baseG + (coreG - baseG) * coreMix
+                let bCol: Double = baseB + (coreB - baseB) * coreMix
+                let dotColor = Color(red: rCol, green: gCol, blue: bCol)
 
-                    let power = min(1.0, max(0.0, bestLight))
-                    let fresh = min(1.0, instantLight / max(bestLight, 0.001))
-                    let floorAlpha = 0.075 * (1.0 - 0.65 * rowNorm * rowNorm)
-                    let alpha = floorAlpha + (0.96 - floorAlpha) * pow(power, 0.85 * (1.35 - 0.35 * fresh))
-                    let dotR = CGFloat(0.24 + 0.17 * pow(power, 0.6)) * pitch
-                    let coreMix = min(0.92, power * power * 1.1) * (0.3 + 0.7 * fresh)
+                let cx: CGFloat = startX + CGFloat(i) * pitch
+                let cy: CGFloat = startY + CGFloat(j) * pitch
 
-                    let rCol = baseR + (coreR - baseR) * coreMix
-                    let gCol = baseG + (coreG - baseG) * coreMix
-                    let bCol = baseB + (coreB - baseB) * coreMix
-                    let dotColor = Color(red: rCol, green: gCol, blue: bCol)
-
-                    let cx = startX + CGFloat(i) * pitch
-                    let cy = startY + CGFloat(j) * pitch
-
-                    if power > 0.10 {
-                        let haloR = dotR * 2.0
-                        let haloRect = CGRect(x: cx - haloR, y: cy - haloR, width: haloR * 2, height: haloR * 2)
-                        ctx.fill(Path(ellipseIn: haloRect), with: .color(dotColor.opacity(0.16 * power * power)))
-                    }
-                    let rect = CGRect(x: cx - dotR, y: cy - dotR, width: dotR * 2, height: dotR * 2)
-                    ctx.fill(Path(ellipseIn: rect), with: .color(dotColor.opacity(alpha)))
+                if power > 0.10 {
+                    let haloR: CGFloat = dotR * 2.0
+                    let haloRect = CGRect(x: cx - haloR, y: cy - haloR, width: haloR * 2, height: haloR * 2)
+                    ctx.fill(Path(ellipseIn: haloRect), with: .color(dotColor.opacity(0.16 * power * power)))
                 }
+                let rect = CGRect(x: cx - dotR, y: cy - dotR, width: dotR * 2, height: dotR * 2)
+                ctx.fill(Path(ellipseIn: rect), with: .color(dotColor.opacity(alpha)))
             }
         }
+    }
+
+    private func computeDotScopeCell(
+        xn: Double,
+        own: Double,
+        ends: Double,
+        reach: Double,
+        row: Double,
+        midRow: Double,
+        halfRow: Double,
+        t: Double,
+        amp: Double,
+        breath: Double,
+        sweepX: Double,
+        trailSteps: Int,
+        trailDt: Double
+    ) -> (Double, Double) {
+        let tau: Double = Double.pi * 2.0
+        var bestLight: Double = 0.0
+        var instantLight: Double = 0.0
+
+        for step in 0..<trailSteps {
+            let dt: Double = Double(step) * trailDt
+            let ts: Double = t - dt
+            let decay: Double = exp(-dt / 0.20)
+            let delay: Double = own * 0.22
+            let waveMod: Double = 0.78 + 0.22 * sin((ts - delay) * 6.4)
+            let localAmp: Double = max(0.12, amp * waveMod)
+            let carrier: Double = ts * tau * 0.78
+            let restScale: Double = isTranscribing ? 0.45 : 1.0
+            let rest: Double = (0.52 + 0.32 * breath) * restScale
+
+            for k in 0..<2 {
+                let sign: Double = (k == 0) ? 1.0 : -1.0
+                let phaseOff: Double = (k == 0) ? 0.2 : 2.5
+                let s1: Double = 0.52 * sin(tau * 1.4 * xn - ts * 4.5 + phaseOff)
+                let s2: Double = 0.36 * sin(tau * 2.5 * xn - ts * 6.8 + phaseOff * 1.7)
+                let s3: Double = 0.22 * sin(tau * 3.9 * xn - ts * 9.2 + phaseOff * 2.3)
+                let spread: Double = localAmp * (s1 + s2 + s3)
+                let helixAmp: Double = rest + halfRow * 0.58 * localAmp * reach
+                let helix: Double = helixAmp * sin(tau * 1.65 * xn - carrier)
+                let yArg: Double = (helix + halfRow * 0.68 * spread * reach) / halfRow
+                let yOff: Double = halfRow * tanh(yArg) * ends
+                let yStrand: Double = midRow - sign * yOff
+                let dy: Double = row - yStrand
+                let onBeam: Double = exp(-(dy * dy) / 0.34)
+                var br: Double = (0.35 + 0.65 * min(localAmp * 1.7, 1.0)) * (0.45 + 0.55 * ends)
+                if isTranscribing {
+                    let sh: Double = exp(-pow((xn - sweepX) * 4.5, 2.0))
+                    br = min(1.25, br * 0.65 + sh * 0.95)
+                }
+                let lit: Double = onBeam * br * decay
+                if step == 0 {
+                    instantLight = max(instantLight, lit)
+                }
+                bestLight = max(bestLight, lit)
+            }
+        }
+
+        let power: Double = min(1.0, max(0.0, bestLight))
+        let fresh: Double = min(1.0, instantLight / max(bestLight, 0.001))
+        return (power, fresh)
     }
 
     /// 1. Siri / Dictator style silky filled additive light waves

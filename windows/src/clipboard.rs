@@ -568,7 +568,7 @@ mod imp {
         }
         let mut utf16_buf = [0u16; 2];
         for &ch in suffix {
-            for &unit in ch.encode_utf16(&mut utf16_buf) {
+            for unit in ch.encode_utf16(&mut utf16_buf).iter().copied() {
                 inputs.push(make_unicode_input(unit, false));
                 inputs.push(make_unicode_input(unit, true));
             }

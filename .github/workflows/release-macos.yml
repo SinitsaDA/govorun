@@ -12,6 +12,11 @@ on:
       - "v*"
       - "macos-v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Опционально: тег существующего GitHub Release (например v2.1.0)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -58,13 +63,16 @@ jobs:
             dist/Govorun-*.dmg
             dist/SHA256SUMS-macos.txt
 
-      - name: Publish to GitHub Release (on v* / macos-v* tags)
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/macos-v')
+      - name: Publish to GitHub Release (on v* / macos-v* tags or workflow_dispatch)
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/macos-v') || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/Govorun-*.dmg dist/SHA256SUMS-macos.txt --clobber
           else
