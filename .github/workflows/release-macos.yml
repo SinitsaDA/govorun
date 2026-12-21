@@ -47,13 +47,95 @@ jobs:
       - name: Build tinyasr static library and fetch verified models
         run: bash scripts/fetch-and-build-tinyasr.sh
 
+      - name: Configure macOS signing certificate (if configured)
+        env:
+          CERT_P12_B64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CERT_P12_B64:-}" ] || [ -z "${CERT_PASS:-}" ]; then
+            echo "No macOS signing certificate secrets configured; using ad-hoc signing (-)."
+            exit 0
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/govorun-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_P12="$RUNNER_TEMP/govorun-cert.p12"
+          CERT_PEM="$RUNNER_TEMP/govorun-cert.pem"
+
+          printf '%s' "$CERT_P12_B64" | base64 --decode > "$CERT_P12"
+
+          # Extract leaf certificate SHA-1 & subject reliably (works for both self-signed and Developer ID)
+          openssl pkcs12 -in "$CERT_P12" -clcerts -nokeys -passin env:CERT_PASS -out "$CERT_PEM" 2>/dev/null \
+            || openssl pkcs12 -legacy -in "$CERT_P12" -clcerts -nokeys -passin env:CERT_PASS -out "$CERT_PEM"
+
+          CERT_SHA1="$(openssl x509 -in "$CERT_PEM" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
+          CERT_SUBJECT="$(openssl x509 -in "$CERT_PEM" -noout -subject)"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_P12" -k "$KEYCHAIN_PATH" -P "$CERT_PASS" -A -t cert -f pkcs12
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          echo "GOVORUN_CODESIGN_ID=$CERT_SHA1" >> "$GITHUB_ENV"
+          echo "GOVORUN_CODESIGN_SHA1=$CERT_SHA1" >> "$GITHUB_ENV"
+          echo "GOVORUN_CODESIGN_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          if echo "$CERT_SUBJECT" | grep -q "Developer ID Application"; then
+            echo "GOVORUN_DEVELOPER_ID=1" >> "$GITHUB_ENV"
+            echo "Using Apple Developer ID Application certificate ($CERT_SHA1)."
+          else
+            echo "GOVORUN_DEVELOPER_ID=0" >> "$GITHUB_ENV"
+            echo "Using permanent self-signed macOS code signing certificate ($CERT_SHA1)."
+          fi
+
       - name: Build Govorun.app and DMG installer
         run: |
           bash scripts/build-app.sh
           bash scripts/build-dmg.sh
+          if [ -n "${GOVORUN_CODESIGN_ID:-}" ] && [ "${GOVORUN_CODESIGN_ID}" != "-" ]; then
+            echo "==> Подпись DMG..."
+            DMG_PATH="$(ls dist/Govorun-*.dmg | head -n 1)"
+            if [ "${GOVORUN_DEVELOPER_ID:-0}" = "1" ]; then
+              codesign --force --sign "$GOVORUN_CODESIGN_ID" --keychain "$GOVORUN_CODESIGN_KEYCHAIN" --timestamp "$DMG_PATH"
+            else
+              codesign --force --sign "$GOVORUN_CODESIGN_ID" --keychain "$GOVORUN_CODESIGN_KEYCHAIN" "$DMG_PATH"
+            fi
+          fi
           cd dist
           shasum -a 256 Govorun-*.dmg > SHA256SUMS-macos.txt
           cat SHA256SUMS-macos.txt
+
+      - name: Notarize DMG with Apple (if Developer ID + Apple credentials configured)
+        if: env.GOVORUN_DEVELOPER_ID == '1'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ] || [ -z "${APPLE_APP_PASSWORD:-}" ]; then
+            echo "Apple notarization credentials not configured; skipping notarization."
+            exit 0
+          fi
+          DMG_PATH="$(ls dist/Govorun-*.dmg | head -n 1)"
+          xcrun notarytool submit "$DMG_PATH" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --wait
+          xcrun stapler staple "$DMG_PATH"
+          cd dist
+          shasum -a 256 Govorun-*.dmg > SHA256SUMS-macos.txt
+
+      - name: Clean up temporary macOS keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/govorun-cert.p12" "$RUNNER_TEMP/govorun-cert.pem"
+          if [ -f "$RUNNER_TEMP/govorun-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/govorun-signing.keychain-db" || true
+          fi
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4

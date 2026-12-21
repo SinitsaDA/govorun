@@ -97,6 +97,13 @@ enum class KeyboardThemeMode(val title: String) {
 }
 
 @Serializable
+enum class SetupMode {
+    UNDECIDED,
+    KEYBOARD,
+    FLOATING
+}
+
+@Serializable
 enum class DictationProfile(val title: String, val shortTitle: String) {
     AUTO("Авто (по приложению)", "Авто"),
     MESSENGER("Мессенджер (без точки)", "Мессенджер"),
@@ -172,6 +179,8 @@ data class AppSettings(
     val imeAutoReturn: Boolean = false,
     val floatingXFraction: Float = -1f,
     val floatingYFraction: Float = 0.56f,
+    val onboardingCompleted: Boolean = false,
+    val preferredSetupMode: SetupMode = SetupMode.UNDECIDED,
     val replacements: List<ReplacementRule> = defaultReplacements(),
     val voiceSnippets: List<VoiceSnippet> = emptyList()
 ) {

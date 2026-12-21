@@ -49,6 +49,7 @@ import ru.sinitsada.govorun.data.TextProcessor
 import ru.sinitsada.govorun.model.DictationProfile
 import ru.sinitsada.govorun.model.DictationRecord
 import ru.sinitsada.govorun.model.ReplacementRule
+import ru.sinitsada.govorun.model.SetupMode
 import ru.sinitsada.govorun.overlay.GovorunAccessibilityService
 import ru.sinitsada.govorun.ui.screens.HistoryScreen
 import ru.sinitsada.govorun.ui.screens.HomeScreen
@@ -169,6 +170,8 @@ class MainActivity : ComponentActivity() {
                                 isFloatingEnabled = floatingOk,
                                 isImeEnabled = imeEnabled,
                                 isImeSelected = imeSelected,
+                                onboardingCompleted = settings.onboardingCompleted,
+                                preferredSetupMode = settings.preferredSetupMode,
                                 animationStyle = settings.animationStyle,
                                 testText = testText,
                                 onTestTextChange = { testText = it },
@@ -181,6 +184,17 @@ class MainActivity : ComponentActivity() {
                                 fileTranscribeResult = fileResult,
                                 fileTranscribeError = fileErr,
                                 selfCheckReport = selfCheck,
+                                onSelectSetupMode = { mode ->
+                                    app.settingsRepository.updateSettings { it.copy(preferredSetupMode = mode) }
+                                },
+                                onCompleteOnboarding = {
+                                    app.settingsRepository.updateSettings { it.copy(onboardingCompleted = true) }
+                                },
+                                onReopenOnboarding = {
+                                    app.settingsRepository.updateSettings {
+                                        it.copy(onboardingCompleted = false, preferredSetupMode = SetupMode.UNDECIDED)
+                                    }
+                                },
                                 onPickAudioFile = {
                                     audioFilePickerLauncher.launch("audio/*")
                                 },

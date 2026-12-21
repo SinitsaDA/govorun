@@ -111,16 +111,35 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 PLIST
 
 SIGN_ID="${GOVORUN_CODESIGN_ID:-}"
+SIGN_KEYCHAIN="${GOVORUN_CODESIGN_KEYCHAIN:-}"
+SIGN_SHA1="${GOVORUN_CODESIGN_SHA1:-}"
+
 if [ -z "$SIGN_ID" ]; then
     if security find-identity -v -p codesigning 2>/dev/null | grep -q '"Govorun Local Dev"'; then
         SIGN_ID="Govorun Local Dev"
+    elif security find-identity -p codesigning 2>/dev/null | grep -q '"Govorun Code Signing"'; then
+        SIGN_ID="Govorun Code Signing"
     else
         SIGN_ID="-"
     fi
 fi
 
 echo "==> Подпись приложения ($SIGN_ID)..."
-codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+CODESIGN_ARGS=(--force --deep --sign "$SIGN_ID")
+if [ -n "$SIGN_KEYCHAIN" ]; then
+    CODESIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
+fi
+
+if [[ "$SIGN_ID" == Developer\ ID\ Application* ]] || [ "${GOVORUN_DEVELOPER_ID:-0}" = "1" ]; then
+    CODESIGN_ARGS+=(--options runtime --timestamp)
+elif [ "$SIGN_ID" != "-" ] && [ -n "$SIGN_SHA1" ]; then
+    # Pin designated requirement to the certificate leaf SHA-1 (not per-build cdhash)
+    # so macOS TCC preserves Microphone & Accessibility permissions across updates.
+    CODESIGN_ARGS+=(-r="designated => identifier \"$BUNDLE_ID\" and certificate leaf = H\"$SIGN_SHA1\"")
+fi
+
+codesign "${CODESIGN_ARGS[@]}" "$APP_DIR"
+codesign -dv --verbose=2 "$APP_DIR" 2>&1 | grep -E "Authority=|Identifier=|Designated|Signature=" || true
 
 echo "==> Готово! Размер бандла:"
 du -sh "$APP_DIR"
