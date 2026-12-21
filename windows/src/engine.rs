@@ -284,10 +284,20 @@ impl TinyAsrEngine {
             .collect();
 
         let beam = beam_width.clamp(1, 8);
-        let mut tr = tinyasr::Transcription::new(&models, samples, &lang_list, beam);
+        let mut tr = tinyasr::Transcription::new(&models, &lang_list, beam);
 
         let total_sec = (samples.len() as f32 / 16_000.0).max(0.1);
         let mut all_words: Vec<tinyasr::Word> = Vec::new();
+        for chunk in samples.chunks(16_000 * 10) {
+            tr.push(chunk);
+            while let Some(piece) = tr.next() {
+                all_words.extend(piece);
+                if let Some(last) = all_words.last() {
+                    on_progress(((last.end as f32) / total_sec).clamp(0.05, 0.98));
+                }
+            }
+        }
+        tr.finish();
         while let Some(piece) = tr.next() {
             all_words.extend(piece);
             if let Some(last) = all_words.last() {

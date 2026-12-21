@@ -5,6 +5,11 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TINYASR_DIR="$ROOT_DIR/vendor/tinyasr"
 MODELS_DIR="$ROOT_DIR/vendor/models"
 
+if [ -d "$ROOT_DIR/.git" ] && [ -z "$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null)" ]; then
+    echo "==> Проверка обновлений кода Говоруна..."
+    git -C "$ROOT_DIR" pull --ff-only 2>/dev/null || true
+fi
+
 echo "==> Обновление исходников dkaraush/tinyasr..."
 if [ -d "$TINYASR_DIR/.git" ]; then
     git -C "$TINYASR_DIR" sparse-checkout set --no-cone '/*' '!/*/' '/include/' '/src/'

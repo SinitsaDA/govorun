@@ -357,10 +357,8 @@ final class TinyASREngine: @unchecked Sendable {
                     return
                 }
 
-                let fileHandle: OpaquePointer? = samples.withUnsafeBufferPointer { buf in
-                    languages.withCString { langsCStr in
-                        tinyasr_file_new(models, buf.baseAddress, buf.count, langsCStr, beamWidth)
-                    }
+                let fileHandle: OpaquePointer? = languages.withCString { langsCStr in
+                    tinyasr_file_new(models, langsCStr, beamWidth)
                 }
 
                 guard let fileHandle else {
@@ -369,22 +367,44 @@ final class TinyASREngine: @unchecked Sendable {
                 }
                 defer { tinyasr_file_free(fileHandle) }
 
+                let totalSamples = samples.count
+                let totalSec = max(Float(0.1), Float(totalSamples) / Float(16_000.0))
+                let chunkSize = 16_000 * 10 // 10 s chunks (bounded RAM even on hour-long files)
                 let decoder = JSONDecoder()
                 var allWords: [TinyASRWord] = []
 
-                while let jsonPtr = tinyasr_file_next(fileHandle) {
-                    let jsonStr = String(cString: jsonPtr)
-                    if let data = jsonStr.data(using: .utf8),
-                       let piece = try? decoder.decode([TinyASRWord].self, from: data) {
-                        allWords.append(contentsOf: piece)
-                    }
-                    if let onProgress {
-                        let p = tinyasr_file_progress(fileHandle)
-                        if p >= 0 {
-                            onProgress(min(1.0, max(0.0, p)))
+                let drainReady: (Int) -> Void = { pushedSamples in
+                    while let jsonPtr = tinyasr_file_next(fileHandle) {
+                        let jsonStr = String(cString: jsonPtr)
+                        if let data = jsonStr.data(using: .utf8),
+                           let piece = try? decoder.decode([TinyASRWord].self, from: data) {
+                            allWords.append(contentsOf: piece)
+                        }
+                        if let onProgress {
+                            let posSec = tinyasr_file_position(fileHandle)
+                            let p: Float
+                            if posSec >= 0 {
+                                p = posSec / totalSec
+                            } else {
+                                p = Float(pushedSamples) / Float(max(1, totalSamples))
+                            }
+                            onProgress(min(Float(0.99), max(Float(0.0), p)))
                         }
                     }
                 }
+
+                samples.withUnsafeBufferPointer { buf in
+                    guard let base = buf.baseAddress else { return }
+                    var offset = 0
+                    while offset < totalSamples {
+                        let count = min(chunkSize, totalSamples - offset)
+                        tinyasr_file_push(fileHandle, base.advanced(by: offset), count)
+                        offset += count
+                        drainReady(offset)
+                    }
+                }
+                tinyasr_file_finish(fileHandle)
+                drainReady(totalSamples)
                 onProgress?(1.0)
 
                 var detectedLang = languages

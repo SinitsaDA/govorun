@@ -273,15 +273,16 @@ final class AppController: ObservableObject {
         let langs = cfg.languageCode
         let beam = UInt32(max(1, min(8, cfg.beamWidth)))
 
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             let scoped = url.startAccessingSecurityScopedResource()
             defer {
                 if scoped { url.stopAccessingSecurityScopedResource() }
             }
             do {
                 let decoded = try await AudioFileDecoder.decodeTo16kMono(url: url)
-                fileTranscribeProgress = 0.15
-                let res = try await engine.transcribe(
+                self.fileTranscribeProgress = 0.15
+                let res = try await self.engine.transcribe(
                     samples: decoded.samples,
                     languages: langs,
                     beamWidth: beam

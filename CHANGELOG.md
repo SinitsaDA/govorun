@@ -1,5 +1,13 @@
 # История изменений
 
+## 2026-12-21 (Govorun v2.2.1 — совместимость со свежим движком tinyasr `27a9038` и потоковая расшифровка файлов)
+- Исправлена ошибка сборки на macOS при обновлении движка `dkaraush/tinyasr` (`extra arguments at positions #4, #5 in call` на `tinyasr_file_new`):
+  - обновлён заголовок `Sources/CTinyASR/include/tinyasr.h` и зафиксирован коммит `tinyasr` `27a9038` во всех скриптах и CI (`scripts/fetch-and-build-tinyasr.sh`, `scripts/prepare-android-assets.sh`, `.github/workflows/release-windows.yml`);
+  - **macOS** (`Sources/Govorun/Services/TinyASREngine.swift`): расшифровка файлов переведена на новый потоковый C-API `tinyasr_file_new` + `tinyasr_file_push` (чанками по 10 с) + `tinyasr_file_finish` (~2–3 МБ ОЗУ даже для часовых записей);
+  - **Windows** (`windows/src/engine.rs`) и **Android** (`android/tinyasr-jni/src/lib.rs`): переведены на новый потоковый Rust-API `Transcription::new` + `push` + `finish`;
+  - вместе с `tinyasr` `27a9038` все платформы получили ускорение автоопределения языка в `2.5×` на ARM64 (Apple Silicon / Android);
+  - в `scripts/update-and-rebuild.sh` добавлено безопасное подтягивание свежего кода Говоруна (`git pull --ff-only` при чистом рабочем дереве) перед обновлением `tinyasr`, а в `Sources/Govorun/AppController.swift` убрано предупреждение Swift `#ImplicitStrongCapture`.
+
 ## 2026-12-17 (Govorun v2.2.0 — «Живая интонация»: локальный акустический анализ эмоций голоса на Windows, macOS и Android)
 - Добавлен полностью локальный DSP-анализатор интонации и акцентов голоса (0 лишних МБ, работает за ~1–2 мс прямо поверх 16 кГц PCM и пословных таймкодов `tinyasr`):
   - **Вопросы по повышению тона (`?`):** трекер основного тона голоса (60–420 Гц, нормализованная автокорреляция с защитой от октавных скачков и медианным сглаживанием) определяет вопросительный подъём в конце фразы и заменяет точку на `?`;

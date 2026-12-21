@@ -175,8 +175,15 @@ fn transcribe_samples(
         .collect();
     let effective_beam = if beam_width == 0 { DEFAULT_BEAM } else { beam_width };
 
-    let mut transcription = Transcription::new(models, pcm, &lang_list, effective_beam);
+    let mut transcription = Transcription::new(models, &lang_list, effective_beam);
     let mut all_words: Vec<Word> = Vec::new();
+    for chunk in pcm.chunks(16_000 * 10) {
+        transcription.push(chunk);
+        for piece in &mut transcription {
+            all_words.extend(piece);
+        }
+    }
+    transcription.finish();
     for piece in &mut transcription {
         all_words.extend(piece);
     }
