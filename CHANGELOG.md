@@ -1,5 +1,11 @@
 # История изменений
 
+## 2026-12-21 (macOS v2.2.2 — универсальная живая печать прямо в активное поле во всех приложениях)
+- Исправлена живая печать на macOS (`Sources/Govorun/Services/LiveFieldEditor.swift`):
+  - раньше `LiveFieldEditor` работал только через `AXUIElement` и намеренно отключался в браузерах (`AXWebArea`), Electron-приложениях (Telegram Web, Antigravity, VS Code, Slack, Notion), Telegram Desktop, терминалах и собственном окне проверки Говоруна — из-за чего текст появлялся в верхнем индикаторе и вставлялся только после отпускания кнопки;
+  - добавлен второй универсальный уровень живой печати на базе `CGEvent` (`keyboardSetUnicodeString` + `kVK_Delete`) через изолированный `CGEventSource(.privateState)` с очищенными модификаторами (`flags = []`, `.cgSessionEventTap`), чтобы удержание клавиши диктовки не мешало вводу букв и Backspace;
+  - сохранён контроль активного окна (мгновенная остановка при переключении приложения), блокировка полей паролей (`AXSecureTextField`), защита иконок рабочего стола Finder и безопасный перенос строки (`Shift+Return`) без преждевременной отправки сообщения в чатах.
+
 ## 2026-12-21 (Govorun v2.2.1 — совместимость со свежим движком tinyasr `27a9038` и потоковая расшифровка файлов)
 - Исправлена ошибка сборки на macOS при обновлении движка `dkaraush/tinyasr` (`extra arguments at positions #4, #5 in call` на `tinyasr_file_new`):
   - обновлён заголовок `Sources/CTinyASR/include/tinyasr.h` и зафиксирован коммит `tinyasr` `27a9038` во всех скриптах и CI (`scripts/fetch-and-build-tinyasr.sh`, `scripts/prepare-android-assets.sh`, `.github/workflows/release-windows.yml`);
