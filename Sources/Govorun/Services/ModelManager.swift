@@ -86,7 +86,7 @@ struct RemoteAppRelease: Equatable {
     let dmgURL: String?
 
     static func currentAppVersion() -> String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.2"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.3"
     }
 
     static func isNewerVersion(_ remote: String, than current: String) -> Bool {
@@ -446,7 +446,6 @@ final class ModelManager: ObservableObject {
 
     var hasAnyUpdate: Bool {
         if latestAppRelease?.isUpdateAvailable == true { return true }
-        if engineStatus?.hasEngineUpdate == true { return true }
         return hasModelOrVadUpdate
     }
 
@@ -590,11 +589,8 @@ final class ModelManager: ObservableObject {
                 infoBanner = "Доступна новая версия Govorun v\(appRel.version)!"
             } else if hasModelOrVadUpdate {
                 infoBanner = "Найдены обновления моделей в dkaraush/tinyasr!"
-            } else if let eng = engineStatus, eng.hasEngineUpdate {
-                let latestShort = String(eng.latestCommit.prefix(7))
-                infoBanner = "Вышел новый коммит движка dkaraush/tinyasr (\(latestShort)). Обновите и пересоберите приложение."
             } else {
-                infoBanner = "Установлены актуальные движок и модели (\(parsedModels.count) доступно в каталоге)."
+                infoBanner = "Установлена актуальная версия Говоруна и моделей (\(parsedModels.count) доступно в каталоге)."
             }
         } catch {
             self.lastCheckError = error.localizedDescription

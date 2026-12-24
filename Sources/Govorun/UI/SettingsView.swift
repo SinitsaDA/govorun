@@ -901,27 +901,9 @@ struct SettingsView: View {
 
                         if let eng = modelManager.engineStatus {
                             if eng.hasEngineUpdate {
-                                Label("Есть новый коммит (\(String(eng.latestCommit.prefix(7))))", systemImage: "arrow.up.circle.fill")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.orange)
-                                if let projectDir = Self.findLocalProjectDirectory() {
-                                    Button("Обновить и пересобрать") {
-                                        Self.launchTerminalUpdate(in: projectDir)
-                                    }
-                                    .controlSize(.mini)
-                                    .buttonStyle(.borderedProminent)
-                                    Button(uiState.copiedUpdateCommand ? "Скопировано!" : "Копировать") {
-                                        TextInserter.copyToClipboard("cd \"\(projectDir.path)\" && bash scripts/update-and-rebuild.sh")
-                                        uiState.copiedUpdateCommand = true
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                                            uiState.copiedUpdateCommand = false
-                                        }
-                                    }
-                                    .controlSize(.mini)
-                                } else {
-                                    Link("Скачать обновление", destination: URL(string: "https://github.com/SinitsaDA/govorun/releases/latest")!)
-                                        .font(.caption)
-                                }
+                                Text("upstream \(String(eng.latestCommit.prefix(7))) — придёт с обновлением Говоруна")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             } else {
                                 Label("Движок актуален", systemImage: "checkmark.circle.fill")
                                     .font(.caption)
@@ -948,7 +930,7 @@ struct SettingsView: View {
                     if let banner = modelManager.infoBanner {
                         Text(banner)
                             .font(.caption)
-                            .foregroundStyle(modelManager.hasModelOrVadUpdate ? .blue : (modelManager.engineStatus?.hasEngineUpdate == true ? .orange : .green))
+                            .foregroundStyle((modelManager.hasModelOrVadUpdate || modelManager.latestAppRelease?.isUpdateAvailable == true) ? .blue : .green)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let err = modelManager.lastCheckError {
