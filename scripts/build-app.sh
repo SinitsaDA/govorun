@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Govorun"
 BUNDLE_ID="ru.sinitsada.Govorun"
-VERSION="2.2.3"
+VERSION="${GOVORUN_APP_VERSION:-2.2.4}"
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/$APP_NAME.app"
 TINYASR_DIR="$ROOT_DIR/vendor/tinyasr"

@@ -12,36 +12,47 @@ use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
+const PINNED_TINYASR_COMMIT: &str = "27a9038d667b49350b529dfcadb45c210f98be75";
 const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
     "raw.githubusercontent.com",
     "github.com",
+    "api.github.com",
     "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
 ];
+const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024; // 2 MB cap for GitHub API JSON
 const MAX_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024; // 150 MB cap for compressed archive
 const MAX_UNPACKED_BYTES: u64 = 220 * 1024 * 1024; // 220 MB cap against gzip bombs
-const USER_AGENT: &str = "Govorun/1.3 (Windows)";
 
 pub fn current_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Compares dotted semantic versions like `"1.3.1"` vs `"1.3.0"`.
+/// Compares dotted semantic versions like `"2.2.4"` vs `"2.2.1"`.
 pub fn is_newer_version(remote: &str, current: &str) -> bool {
-    let parse = |s: &str| -> Vec<u32> {
-        s.trim()
-            .trim_start_matches('v')
-            .split('.')
-            .map(|p| {
-                p.chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect::<String>()
-                    .parse::<u32>()
-                    .unwrap_or(0)
-            })
-            .collect()
+    let parse_parts = |s: &str| -> Option<(Vec<u32>, Option<&str>)> {
+        let clean = s
+            .trim()
+            .strip_prefix('v')
+            .or_else(|| s.trim().strip_prefix('V'))
+            .unwrap_or_else(|| s.trim());
+        if clean.is_empty() {
+            return None;
+        }
+        let (core, pre) = match clean.split_once('-') {
+            Some((c, p)) => (c, if p.is_empty() { None } else { Some(p) }),
+            None => (clean, None),
+        };
+        let mut nums = Vec::new();
+        for seg in core.split('.') {
+            let n = seg.parse::<u32>().ok()?;
+            nums.push(n);
+        }
+        Some((nums, pre))
     };
-    let r = parse(remote);
-    let c = parse(current);
+    let (Some((r, r_pre)), Some((c, c_pre))) = (parse_parts(remote), parse_parts(current)) else {
+        return false;
+    };
     let len = r.len().max(c.len());
     for i in 0..len {
         let rv = *r.get(i).unwrap_or(&0);
@@ -50,10 +61,10 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
             return rv > cv;
         }
     }
-    false
+    r_pre.is_none() && c_pre.is_some()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteAppRelease {
     pub tag: String,
     pub version: String,
@@ -198,6 +209,12 @@ struct LocalModelsManifest {
     vad_sha: Option<String>,
     #[serde(default)]
     last_checked_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    cached_remote_models: Vec<RemoteTinyAsrModel>,
+    #[serde(default)]
+    cached_remote_vad: Option<RemoteTinyAsrModel>,
+    #[serde(default)]
+    cached_app_release: Option<RemoteAppRelease>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,23 +223,6 @@ struct GitHubContentItem {
     size: Option<u64>,
     sha: String,
     download_url: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GitHubCommitItem {
-    sha: String,
-    commit: GitHubCommitDetail,
-}
-
-#[derive(Debug, Deserialize)]
-struct GitHubCommitDetail {
-    message: String,
-    committer: GitHubCommitAuthor,
-}
-
-#[derive(Debug, Deserialize)]
-struct GitHubCommitAuthor {
-    date: String,
 }
 
 #[derive(Debug, Clone)]
@@ -364,6 +364,11 @@ impl ModelManager {
             .collect();
         self.installed_vad_sha = manifest.vad_sha;
         self.last_checked_at = manifest.last_checked_at;
+        self.remote_models = manifest.cached_remote_models;
+        self.remote_vad = manifest.cached_remote_vad;
+        self.latest_app_release = manifest
+            .cached_app_release
+            .filter(|r| r.is_update_available());
     }
 
     pub fn save_manifest(&self) {
@@ -371,6 +376,9 @@ impl ModelManager {
             models: self.installed_models.clone(),
             vad_sha: self.installed_vad_sha.clone(),
             last_checked_at: self.last_checked_at,
+            cached_remote_models: self.remote_models.clone(),
+            cached_remote_vad: self.remote_vad.clone(),
+            cached_app_release: self.latest_app_release.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&manifest) {
             let _ = atomic_write(&self.manifest_path, json.as_bytes());
@@ -532,9 +540,9 @@ impl ModelManager {
 
     pub fn has_any_update(&self) -> bool {
         if self
-            .engine_status
+            .latest_app_release
             .as_ref()
-            .is_some_and(|e| e.has_engine_update())
+            .is_some_and(|r| r.is_update_available())
         {
             return true;
         }
@@ -592,12 +600,58 @@ impl ModelManager {
     fn build_https_agent(connect_secs: u64, total_secs: u64) -> Result<ureq::Agent, String> {
         let connector = native_tls::TlsConnector::new()
             .map_err(|e| format!("Не удалось инициализировать HTTPS (TLS): {e}"))?;
+        let ua = format!("Govorun/{} (Windows)", current_app_version());
         Ok(ureq::AgentBuilder::new()
             .tls_connector(std::sync::Arc::new(connector))
+            .redirects(0)
             .timeout_connect(Duration::from_secs(connect_secs))
             .timeout(Duration::from_secs(total_secs))
-            .user_agent(USER_AGENT)
+            .user_agent(&ua)
             .build())
+    }
+
+    fn get_with_checked_redirects(agent: &ureq::Agent, initial_url: &str) -> Result<ureq::Response, String> {
+        let mut current = initial_url.to_string();
+        for _ in 0..6 {
+            if !Self::is_allowed_download_url(&current) {
+                return Err(format!(
+                    "Заблокирован переход на недоверенный адрес: {current}"
+                ));
+            }
+            let resp = agent
+                .get(&current)
+                .call()
+                .map_err(|e| format!("Ошибка сетевого запроса: {e}"))?;
+            let status = resp.status();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let loc = resp
+                    .header("Location")
+                    .ok_or_else(|| "Пустой адрес перенаправления".to_string())?;
+                let next_url = Url::parse(&current)
+                    .and_then(|base| base.join(loc))
+                    .map_err(|e| format!("Некорректный URL редиректа: {e}"))?
+                    .to_string();
+                current = next_url;
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                return Err(format!("Сервер вернул код HTTP {status}"));
+            }
+            return Ok(resp);
+        }
+        Err("Слишком много перенаправлений".into())
+    }
+
+    fn read_response_text_limited(resp: ureq::Response) -> Result<String, String> {
+        let mut buf = Vec::new();
+        resp.into_reader()
+            .take((MAX_TEXT_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Ошибка чтения ответа GitHub: {e}"))?;
+        if buf.len() > MAX_TEXT_BYTES {
+            return Err("Ответ GitHub превышает лимит безопасности.".into());
+        }
+        String::from_utf8(buf).map_err(|e| format!("Некорректная кодировка UTF-8: {e}"))
     }
 
     /// Blocking network check (call from a background thread).
@@ -606,13 +660,18 @@ impl ModelManager {
     ) -> Result<CheckUpdatesOutcome, String> {
         let agent = Self::build_https_agent(10, 20)?;
 
-        let resp = agent
-            .get("https://api.github.com/repos/dkaraush/tinyasr/contents/models")
-            .call()
+        // Pin catalog to the ABI v9 commit compiled into this binary (never poll ABI v10 HEAD)
+        let pinned_ref = built_commit
+            .as_deref()
+            .filter(|s| s.len() >= 7 && *s != "unknown")
+            .unwrap_or(PINNED_TINYASR_COMMIT);
+        let models_url =
+            format!("https://api.github.com/repos/dkaraush/tinyasr/contents/models?ref={pinned_ref}");
+        let resp = Self::get_with_checked_redirects(&agent, &models_url)
             .map_err(|e| format!("Не удалось получить список моделей с GitHub: {e}"))?;
+        let models_text = Self::read_response_text_limited(resp)?;
 
-        let items: Vec<GitHubContentItem> = resp
-            .into_json()
+        let items: Vec<GitHubContentItem> = serde_json::from_str(&models_text)
             .map_err(|e| format!("Некорректный ответ GitHub API: {e}"))?;
 
         let mut parsed_models = Vec::new();
@@ -659,62 +718,53 @@ impl ModelManager {
             }
         });
 
-        let engine_status = agent
-            .get("https://api.github.com/repos/dkaraush/tinyasr/commits?per_page=1")
-            .call()
-            .ok()
-            .and_then(|r| r.into_json::<Vec<GitHubCommitItem>>().ok())
-            .and_then(|v| v.into_iter().next())
-            .map(|latest| RemoteEngineStatus {
-                latest_commit: latest.sha,
-                latest_date: latest.commit.committer.date,
-                latest_message: latest
-                    .commit
-                    .message
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-                built_commit,
-            });
+        // Do not poll dkaraush/tinyasr/commits?per_page=1 (avoids false ABI v10 warnings and saves API quota)
+        let engine_status = None;
 
-        let app_release = agent
-            .get("https://api.github.com/repos/SinitsaDA/govorun/releases?per_page=10")
-            .call()
-            .ok()
-            .and_then(|r| r.into_json::<Vec<GitHubReleaseItem>>().ok())
-            .and_then(|releases| {
-                releases
-                    .into_iter()
-                    .filter(|r| !r.draft && !r.prerelease)
-                    .filter_map(|r| {
-                        let ver = r.tag_name.strip_prefix("windows-v")?.to_string();
-                        if !Self::is_allowed_download_url(&r.html_url) {
-                            return None;
-                        }
-                        let setup_url = r
-                            .assets
-                            .into_iter()
-                            .find(|a| a.name.ends_with("-Setup.exe"))
-                            .map(|a| a.browser_download_url)
-                            .filter(|u| Self::is_allowed_download_url(u));
-                        Some(RemoteAppRelease {
-                            tag: r.tag_name,
-                            version: ver,
-                            html_url: r.html_url,
-                            setup_url,
-                        })
+        // Support BOTH windows-v* and unified v* release tags across up to 50 releases
+        let app_release = Self::get_with_checked_redirects(
+            &agent,
+            "https://api.github.com/repos/SinitsaDA/govorun/releases?per_page=50",
+        )
+        .ok()
+        .and_then(|r| Self::read_response_text_limited(r).ok())
+        .and_then(|t| serde_json::from_str::<Vec<GitHubReleaseItem>>(&t).ok())
+        .and_then(|releases| {
+            releases
+                .into_iter()
+                .filter(|r| !r.draft && !r.prerelease)
+                .filter_map(|r| {
+                    let ver = r
+                        .tag_name
+                        .strip_prefix("windows-v")
+                        .or_else(|| r.tag_name.strip_prefix('v'))?
+                        .to_string();
+                    if !Self::is_allowed_download_url(&r.html_url) {
+                        return None;
+                    }
+                    let setup_url = r
+                        .assets
+                        .into_iter()
+                        .find(|a| a.name.ends_with("-Setup.exe"))
+                        .map(|a| a.browser_download_url)
+                        .filter(|u| Self::is_allowed_download_url(u))?;
+                    Some(RemoteAppRelease {
+                        tag: r.tag_name,
+                        version: ver,
+                        html_url: r.html_url,
+                        setup_url: Some(setup_url),
                     })
-                    .max_by(|a, b| {
-                        if is_newer_version(&a.version, &b.version) {
-                            std::cmp::Ordering::Greater
-                        } else if is_newer_version(&b.version, &a.version) {
-                            std::cmp::Ordering::Less
-                        } else {
-                            std::cmp::Ordering::Equal
-                        }
-                    })
-            });
+                })
+                .max_by(|a, b| {
+                    if is_newer_version(&a.version, &b.version) {
+                        std::cmp::Ordering::Greater
+                    } else if is_newer_version(&b.version, &a.version) {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+        });
 
         Ok(CheckUpdatesOutcome {
             remote_models: parsed_models,
@@ -769,17 +819,8 @@ impl ModelManager {
 
         let agent = Self::build_https_agent(15, 180)?;
 
-        let resp = agent
-            .get(&model.download_url)
-            .call()
+        let resp = Self::get_with_checked_redirects(&agent, &model.download_url)
             .map_err(|e| format!("Ошибка скачивания модели: {e}"))?;
-
-        if !Self::is_allowed_download_url(resp.get_url()) {
-            return Err(
-                "Заблокировано перенаправление на недоверенный адрес (разрешены только HTTPS-хосты GitHub)."
-                    .into(),
-            );
-        }
 
         let content_len = resp
             .header("Content-Length")
@@ -861,8 +902,10 @@ impl ModelManager {
             model.unpacked_name,
             Uuid::new_v4().simple()
         ));
-        fs::copy(&unpacked_path, &stage_path)
-            .map_err(|e| format!("Не удалось скопировать модель: {e}"))?;
+        if let Err(e) = fs::copy(&unpacked_path, &stage_path) {
+            let _ = fs::remove_file(&stage_path);
+            return Err(format!("Не удалось скопировать модель: {e}"));
+        }
         if let Err(_) = fs::rename(&stage_path, &final_path) {
             let _ = fs::remove_file(&final_path);
             if let Err(e2) = fs::rename(&stage_path, &final_path) {
@@ -929,6 +972,9 @@ mod tests {
         assert!(ModelManager::is_allowed_download_url(
             "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/en-ru-uk.tzf.gz"
         ));
+        assert!(ModelManager::is_allowed_download_url(
+            "https://release-assets.githubusercontent.com/test/Govorun-Setup.exe"
+        ));
         assert!(!ModelManager::is_allowed_download_url(
             "http://raw.githubusercontent.com/dkaraush/tinyasr/main/models/en-ru-uk.tzf.gz"
         ));
@@ -954,6 +1000,9 @@ mod tests {
     fn compares_semver_strings() {
         assert!(is_newer_version("1.3.1", "1.3.0"));
         assert!(is_newer_version("2.0.0", "1.9.9"));
+        assert!(is_newer_version("V2.2.4", "2.2.4-beta"));
+        assert!(!is_newer_version("2.2.4-beta", "2.2.4"));
+        assert!(!is_newer_version("2.foo.4", "2.2.1"));
         assert!(!is_newer_version("1.3.0", "1.3.0"));
         assert!(!is_newer_version("1.2.9", "1.3.0"));
     }

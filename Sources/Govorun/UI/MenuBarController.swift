@@ -94,9 +94,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         if controller.modelManager.hasAnyUpdate {
             menu.addItem(.separator())
-            let updTitle = controller.modelManager.hasModelOrVadUpdate
-                ? "Доступны обновления моделей tinyasr…"
-                : "Доступно обновление движка tinyasr…"
+            let updTitle: String
+            if let rel = controller.modelManager.latestAppRelease, rel.isUpdateAvailable {
+                updTitle = "Доступно обновление Govorun v\(rel.version)…"
+            } else {
+                updTitle = "Доступны обновления моделей tinyasr…"
+            }
             let upd = NSMenuItem(title: updTitle, action: #selector(openModelsTab), keyEquivalent: "")
             upd.target = self
             menu.addItem(upd)

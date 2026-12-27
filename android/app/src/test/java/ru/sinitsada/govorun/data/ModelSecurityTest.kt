@@ -23,11 +23,23 @@ class ModelSecurityTest {
         assertTrue(ModelSecurity.isAllowedDownloadUrl("https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/en-ru-uk.tzf.gz"))
         assertTrue(ModelSecurity.isAllowedDownloadUrl("https://github.com/dkaraush/tinyasr/raw/main/models/en-ru-uk.tzf.gz"))
         assertTrue(ModelSecurity.isAllowedDownloadUrl("https://objects.githubusercontent.com/file"))
+        assertTrue(ModelSecurity.isAllowedDownloadUrl("https://release-assets.githubusercontent.com/file"))
 
         assertFalse(ModelSecurity.isAllowedDownloadUrl("http://raw.githubusercontent.com/file"))
         assertFalse(ModelSecurity.isAllowedDownloadUrl("https://evil.example.com/en-ru-uk.tzf.gz"))
         assertFalse(ModelSecurity.isAllowedDownloadUrl("https://github.com.evil.org/file"))
         assertFalse(ModelSecurity.isAllowedDownloadUrl("file:///etc/passwd"))
+
+        assertTrue(isNewerSemver("v2.2.4", "2.2.2"))
+        assertTrue(isNewerSemver("V2.2.4", "2.2.4-beta"))
+        assertFalse(isNewerSemver("2.2.4-beta", "2.2.4"))
+        assertFalse(isNewerSemver("2.foo.4", "2.2.2"))
+        assertTrue(ModelSecurity.isValidVersionName("2.2.4"))
+        assertFalse(ModelSecurity.isValidVersionName("../2.2.4"))
+        assertEquals(
+            "b".repeat(64),
+            ModelSecurity.parseExpectedSha256("${"b".repeat(64)}  Govorun-android-arm64.apk\n", "Govorun-android-arm64.apk")
+        )
     }
 
     @Test

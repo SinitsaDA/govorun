@@ -24,6 +24,8 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -149,7 +151,17 @@ class MainActivity : ComponentActivity() {
                             NavigationBarItem(
                                 selected = selectedTab == 2,
                                 onClick = { selectedTab = 2 },
-                                icon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (modelsState.hasAnyUpdate) {
+                                                Badge()
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Rounded.CloudDownload, contentDescription = null)
+                                    }
+                                },
                                 label = { Text("Модели") }
                             )
                             NavigationBarItem(
@@ -272,7 +284,12 @@ class MainActivity : ComponentActivity() {
                                 activeModelId = settings.activeModelId,
                                 offlineMode = settings.offlineMode,
                                 onCheckUpdates = {
-                                    lifecycleScope.launch { app.modelManager.checkForUpdates() }
+                                    app.appScope.launch { app.modelManager.checkForUpdates(offlineMode = settings.offlineMode) }
+                                },
+                                onInstallAppUpdate = { release ->
+                                    app.appScope.launch {
+                                        app.modelManager.downloadAndInstallAppUpdate(release, offlineMode = settings.offlineMode)
+                                    }
                                 },
                                 onOpenUrl = { url ->
                                     if (ru.sinitsada.govorun.data.ModelSecurity.isAllowedDownloadUrl(url)) {
@@ -282,9 +299,9 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onDownloadModel = { model ->
-                                    lifecycleScope.launch {
+                                    app.appScope.launch {
                                         runCatching {
-                                            app.modelManager.downloadAndInstall(model, app.engine)
+                                            app.modelManager.downloadAndInstall(model, app.engine, offlineMode = settings.offlineMode)
                                             if (model.id == settings.activeModelId || model.id == "silero_vad") {
                                                 app.ensureEngineReady(forceModelId = settings.activeModelId)
                                             }
@@ -367,6 +384,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshSystemStatus()
+        app.modelManager.retryPendingInstallIfPermitted()
         lifecycleScope.launch { app.ensureEngineReady() }
     }
 

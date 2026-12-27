@@ -1862,24 +1862,12 @@ impl GovorunApp {
                 ui.add(egui::ProgressBar::new(snap.download_progress).show_percentage());
             }
 
-            if let Some(eng) = &snap.engine_status {
-                ui.add_space(6.0);
-                let short_sha: String = eng.latest_commit.chars().take(7).collect();
-                let msg = if eng.has_engine_update() {
-                    format!("Доступно обновление распознавания ({short_sha}).")
-                } else {
-                    format!("Модуль распознавания актуален ({short_sha}).")
-                };
-                ui.label(
-                    egui::RichText::new(msg)
-                        .size(12.0)
-                        .color(if eng.has_engine_update() {
-                            egui::Color32::from_rgb(251, 191, 36)
-                        } else {
-                            egui::Color32::from_rgb(145, 155, 175)
-                        }),
-                );
-            }
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Движок tinyasr ABI v9 (27a9038) — совместимые модели и релизы.")
+                    .size(12.0)
+                    .color(egui::Color32::from_rgb(145, 155, 175)),
+            );
         });
 
         ui.add_space(10.0);
@@ -3722,24 +3710,23 @@ fn spawn_core_worker(
                                 Ok(outcome) => {
                                     let count = outcome.remote_models.len();
                                     st.model_manager.apply_check_outcome(outcome);
-                                    if st.model_manager.has_model_or_vad_update() {
+                                    let app_upd = st
+                                        .model_manager
+                                        .latest_app_release
+                                        .as_ref()
+                                        .filter(|r| r.is_update_available())
+                                        .map(|r| r.version.clone());
+                                    if let Some(ver) = app_upd {
+                                        st.model_banner = Some(format!(
+                                            "Доступна новая версия Говоруна v{ver}!"
+                                        ));
+                                    } else if st.model_manager.has_model_or_vad_update() {
                                         st.model_banner = Some(
                                             "Найдены обновления моделей в dkaraush/tinyasr!".into(),
                                         );
-                                    } else if let Some(eng) = st
-                                        .model_manager
-                                        .engine_status
-                                        .as_ref()
-                                        .filter(|e| e.has_engine_update())
-                                    {
-                                        let short: String =
-                                            eng.latest_commit.chars().take(7).collect();
-                                        st.model_banner = Some(format!(
-                                            "Вышел новый коммит движка dkaraush/tinyasr ({short}). Скачайте обновление в GitHub Releases."
-                                        ));
                                     } else {
                                         st.model_banner = Some(format!(
-                                            "Установлены актуальные движок и модели ({count} в каталоге)."
+                                            "Установлены актуальные версии приложения и моделей ({count} в каталоге, ABI v9)."
                                         ));
                                     }
                                 }
@@ -3754,6 +3741,16 @@ fn spawn_core_worker(
                         model,
                         activate_after,
                     } => {
+                        if store.settings.offline_mode {
+                            if let Ok(mut st) = shared.lock() {
+                                st.model_error = Some(
+                                    "Включён режим «Полностью офлайн» — загрузка моделей отключена."
+                                        .into(),
+                                );
+                            }
+                            egui_ctx.request_repaint();
+                            continue;
+                        }
                         let (models_dir, val_asr, val_vad) = {
                             let Ok(mut st) = shared.lock() else { continue };
                             if st.downloading_model_id.is_some() {
@@ -4036,6 +4033,9 @@ fn pick_audio_file_native() -> Option<std::path::PathBuf> {
 
 fn open_external_url(url: &str) {
     if !ModelManager::is_allowed_download_url(url) {
+        return;
+    }
+    if url.chars().any(|c| matches!(c, '&' | '|' | '^' | '<' | '>' | '"' | '%' | ' ' | '\r' | '\n')) {
         return;
     }
     #[cfg(windows)]

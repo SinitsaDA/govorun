@@ -879,7 +879,7 @@ struct SettingsView: View {
                             .disabled(store.settings.offlineMode)
                         Spacer()
                         Button {
-                            Task { await modelManager.checkForUpdates() }
+                            Task { await modelManager.checkForUpdates(offlineMode: store.settings.offlineMode) }
                         } label: {
                             if modelManager.isChecking {
                                 HStack(spacing: 6) {
@@ -898,18 +898,6 @@ struct SettingsView: View {
                         Text("Движок tinyasr ABI v\(TinyASREngine.libraryVersion) · сборка \(builtShort)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-
-                        if let eng = modelManager.engineStatus {
-                            if eng.hasEngineUpdate {
-                                Text("upstream \(String(eng.latestCommit.prefix(7))) — придёт с обновлением Говоруна")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Label("Движок актуален", systemImage: "checkmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.green)
-                            }
-                        }
                         Spacer()
                     }
 
@@ -923,7 +911,7 @@ struct SettingsView: View {
                                 Task { await controller.downloadOrUpdateModel(vad) }
                             }
                             .controlSize(.small)
-                            .disabled(modelManager.downloadingModelID != nil)
+                            .disabled(modelManager.downloadingModelID != nil || store.settings.offlineMode)
                         }
                     }
 
@@ -978,8 +966,8 @@ struct SettingsView: View {
             }
         }
         .onAppear {
-            if modelManager.remoteModels.isEmpty && !modelManager.isChecking {
-                Task { await modelManager.checkForUpdates() }
+            if !store.settings.offlineMode && modelManager.remoteModels.isEmpty && !modelManager.isChecking {
+                Task { await modelManager.checkForUpdates(offlineMode: store.settings.offlineMode) }
             }
         }
     }
@@ -1101,7 +1089,7 @@ struct SettingsView: View {
                     }
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy)
+                    .disabled(busy || store.settings.offlineMode)
                 }
                 if !isActive {
                     Button("Выбрать") {
@@ -1125,7 +1113,7 @@ struct SettingsView: View {
                     Task { await controller.downloadOrUpdateModel(remote, activateAfter: false) }
                 }
                 .controlSize(.small)
-                .disabled(busy)
+                .disabled(busy || store.settings.offlineMode)
             }
         }
         .padding(.vertical, 3)

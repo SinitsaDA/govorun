@@ -79,33 +79,54 @@ struct TinyASRBuildInfo: Codable, Equatable {
     let bundledVadSha: String?
 }
 
-struct RemoteAppRelease: Equatable {
+struct RemoteAppRelease: Codable, Equatable {
     let tag: String
     let version: String
     let htmlURL: String
     let dmgURL: String?
 
     static func currentAppVersion() -> String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.3"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.4"
     }
 
     static func isNewerVersion(_ remote: String, than current: String) -> Bool {
-        func parse(_ s: String) -> [Int] {
+        func parseParts(_ s: String) -> ([Int], String?)? {
             let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            let noV = trimmed.hasPrefix("v") ? String(trimmed.dropFirst()) : trimmed
-            return noV.split(separator: ".").map { part in
-                Int(part.prefix { $0.isNumber }) ?? 0
+            let noV: String
+            if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+                noV = String(trimmed.dropFirst())
+            } else {
+                noV = trimmed
             }
+            guard !noV.isEmpty else { return nil }
+            let core: String
+            let pre: String?
+            if let dash = noV.firstIndex(of: "-") {
+                core = String(noV[..<dash])
+                let tail = String(noV[noV.index(after: dash)...])
+                pre = tail.isEmpty ? nil : tail
+            } else {
+                core = noV
+                pre = nil
+            }
+            var nums: [Int] = []
+            for seg in core.split(separator: ".", omittingEmptySubsequences: false) {
+                guard let n = Int(seg) else { return nil }
+                nums.append(n)
+            }
+            return (nums, pre)
         }
-        let r = parse(remote)
-        let c = parse(current)
+        guard let (r, rPre) = parseParts(remote),
+              let (c, cPre) = parseParts(current) else {
+            return false
+        }
         let len = max(r.count, c.count)
         for i in 0..<len {
             let rv = i < r.count ? r[i] : 0
             let cv = i < c.count ? c[i] : 0
             if rv != cv { return rv > cv }
         }
-        return false
+        return rPre == nil && cPre != nil
     }
 
     var isUpdateAvailable: Bool {
@@ -160,6 +181,9 @@ private struct LocalModelsManifest: Codable {
     var models: [String: InstalledModelInfo] = [:]
     var vadSha: String?
     var lastCheckedAt: Date?
+    var cachedRemoteModels: [RemoteTinyASRModel]?
+    var cachedRemoteVAD: RemoteTinyASRModel?
+    var cachedAppRelease: RemoteAppRelease?
 }
 
 enum ModelManagerError: LocalizedError {
@@ -216,10 +240,13 @@ final class ModelManager: ObservableObject {
     private let manifestURL: URL
     private(set) var buildInfo: TinyASRBuildInfo?
 
+    private nonisolated static let pinnedTinyASRCommit = "27a9038d667b49350b529dfcadb45c210f98be75"
     private nonisolated static let allowedDownloadHosts: Set<String> = [
         "raw.githubusercontent.com",
         "github.com",
-        "objects.githubusercontent.com"
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
     ]
     private nonisolated static let maxDownloadBytes: Int64 = 150 * 1024 * 1024  // 150 MB cap for compressed archive
     private nonisolated static let maxUnpackedBytes: Int64 = 220 * 1024 * 1024  // 220 MB cap against gzip bombs
@@ -301,13 +328,21 @@ final class ModelManager: ObservableObject {
         self.installedModels = manifest.models.filter { Self.isValidModelID($0.key) }
         self.installedVadSha = manifest.vadSha
         self.lastCheckedAt = manifest.lastCheckedAt
+        self.remoteModels = manifest.cachedRemoteModels ?? []
+        self.remoteVAD = manifest.cachedRemoteVAD
+        if let rel = manifest.cachedAppRelease, rel.isUpdateAvailable {
+            self.latestAppRelease = rel
+        }
     }
 
     private func saveManifest() {
         let manifest = LocalModelsManifest(
             models: installedModels,
             vadSha: installedVadSha,
-            lastCheckedAt: lastCheckedAt
+            lastCheckedAt: lastCheckedAt,
+            cachedRemoteModels: remoteModels.isEmpty ? nil : remoteModels,
+            cachedRemoteVAD: remoteVAD,
+            cachedAppRelease: latestAppRelease
         )
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -454,7 +489,11 @@ final class ModelManager: ObservableObject {
         return Date().timeIntervalSince(last) > 60 * 60 * 24
     }
 
-    func checkForUpdates() async {
+    func checkForUpdates(offlineMode: Bool = false) async {
+        if offlineMode {
+            infoBanner = "Включён режим «Полностью офлайн» — проверка отключена."
+            return
+        }
         guard !isChecking else { return }
         isChecking = true
         lastCheckError = nil
@@ -462,24 +501,24 @@ final class ModelManager: ObservableObject {
         defer { isChecking = false }
 
         do {
-            var modelsReq = URLRequest(url: URL(string: "https://api.github.com/repos/dkaraush/tinyasr/contents/models")!)
-            modelsReq.setValue("Govorun/1.1", forHTTPHeaderField: "User-Agent")
+            let pinnedCommit: String
+            if let c = buildInfo?.tinyasrCommit, c.count >= 7, c != "unknown" {
+                pinnedCommit = c
+            } else {
+                pinnedCommit = Self.pinnedTinyASRCommit
+            }
+            var modelsReq = URLRequest(url: URL(string: "https://api.github.com/repos/dkaraush/tinyasr/contents/models?ref=\(pinnedCommit)")!)
+            modelsReq.setValue("Govorun/\(RemoteAppRelease.currentAppVersion())", forHTTPHeaderField: "User-Agent")
             modelsReq.timeoutInterval = 15
 
-            var commitReq = URLRequest(url: URL(string: "https://api.github.com/repos/dkaraush/tinyasr/commits?per_page=1")!)
-            commitReq.setValue("Govorun/1.3", forHTTPHeaderField: "User-Agent")
-            commitReq.timeoutInterval = 15
-
-            var relReq = URLRequest(url: URL(string: "https://api.github.com/repos/SinitsaDA/govorun/releases?per_page=10")!)
-            relReq.setValue("Govorun/1.3", forHTTPHeaderField: "User-Agent")
+            var relReq = URLRequest(url: URL(string: "https://api.github.com/repos/SinitsaDA/govorun/releases?per_page=50")!)
+            relReq.setValue("Govorun/\(RemoteAppRelease.currentAppVersion())", forHTTPHeaderField: "User-Agent")
             relReq.timeoutInterval = 15
 
             let finalModelsReq = modelsReq
-            let finalCommitReq = commitReq
             let finalRelReq = relReq
 
             async let modelsPair = URLSession.shared.data(for: finalModelsReq)
-            async let commitPair = URLSession.shared.data(for: finalCommitReq)
             async let relPair = URLSession.shared.data(for: finalRelReq)
 
             let (modelsData, modelsResp) = try await modelsPair
@@ -535,18 +574,7 @@ final class ModelManager: ObservableObject {
 
             self.remoteModels = parsedModels
             self.remoteVAD = foundVAD
-
-            if let (commitData, commitResp) = try? await commitPair,
-               let cHttp = commitResp as? HTTPURLResponse, cHttp.statusCode == 200,
-               let commits = try? JSONDecoder().decode([GitHubCommitItem].self, from: commitData),
-               let latest = commits.first {
-                self.engineStatus = RemoteEngineStatus(
-                    latestCommit: latest.sha,
-                    latestDate: latest.commit.committer.date,
-                    latestMessage: latest.commit.message.components(separatedBy: .newlines).first ?? "",
-                    builtCommit: buildInfo?.tinyasrCommit
-                )
-            }
+            self.engineStatus = nil
 
             if let (relData, relResp) = try? await relPair,
                let rHttp = relResp as? HTTPURLResponse, rHttp.statusCode == 200,
@@ -564,21 +592,22 @@ final class ModelManager: ObservableObject {
                     guard let htmlParsed = URL(string: item.html_url), Self.isAllowedDownloadURL(htmlParsed) else {
                         return nil
                     }
-                    let dmgURL = item.assets?
-                        .first { $0.name.hasSuffix(".dmg") }
-                        .flatMap { asset -> String? in
-                            guard let u = URL(string: asset.browser_download_url), Self.isAllowedDownloadURL(u) else { return nil }
-                            return asset.browser_download_url
-                        }
+                    guard let dmgAsset = item.assets?.first(where: { $0.name.hasSuffix(".dmg") }),
+                          let dmgParsed = URL(string: dmgAsset.browser_download_url),
+                          Self.isAllowedDownloadURL(dmgParsed) else {
+                        return nil
+                    }
                     return RemoteAppRelease(
                         tag: item.tag_name,
                         version: version,
                         htmlURL: item.html_url,
-                        dmgURL: dmgURL
+                        dmgURL: dmgAsset.browser_download_url
                     )
                 }
-                self.latestAppRelease = candidates.max { a, b in
+                if let best = candidates.max(by: { a, b in
                     RemoteAppRelease.isNewerVersion(b.version, than: a.version)
+                }) {
+                    self.latestAppRelease = best
                 }
             }
 
@@ -590,14 +619,17 @@ final class ModelManager: ObservableObject {
             } else if hasModelOrVadUpdate {
                 infoBanner = "Найдены обновления моделей в dkaraush/tinyasr!"
             } else {
-                infoBanner = "Установлена актуальная версия Говоруна и моделей (\(parsedModels.count) доступно в каталоге)."
+                infoBanner = "Установлена актуальная версия Говоруна и моделей (\(parsedModels.count) в каталоге, ABI v9)."
             }
         } catch {
             self.lastCheckError = error.localizedDescription
         }
     }
 
-    func downloadAndInstall(model: RemoteTinyASRModel, validateWith engine: TinyASREngine) async throws {
+    func downloadAndInstall(model: RemoteTinyASRModel, validateWith engine: TinyASREngine, offlineMode: Bool = false) async throws {
+        if offlineMode {
+            throw ModelManagerError.invalidResponse
+        }
         guard downloadingModelID == nil else { return }
         guard Self.isValidModelID(model.id),
               Self.isValidShaHex(model.sha),

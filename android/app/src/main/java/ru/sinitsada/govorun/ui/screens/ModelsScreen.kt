@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ru.sinitsada.govorun.data.ModelsUiState
+import ru.sinitsada.govorun.data.RemoteAppRelease
 import ru.sinitsada.govorun.model.RemoteTinyAsrModel
 import ru.sinitsada.govorun.ui.theme.GovorunCoral
 import ru.sinitsada.govorun.ui.theme.GovorunEmerald
@@ -46,6 +47,7 @@ fun ModelsScreen(
     activeModelId: String,
     offlineMode: Boolean,
     onCheckUpdates: () -> Unit,
+    onInstallAppUpdate: (RemoteAppRelease) -> Unit,
     onOpenUrl: (String) -> Unit,
     onDownloadModel: (RemoteTinyAsrModel) -> Unit,
     onSelectModel: (String) -> Unit,
@@ -66,26 +68,64 @@ fun ModelsScreen(
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Доступна новая версия Говоруна v${rel.version}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Текущая версия: v${uiState.currentAppVersion}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            val canInstallInApp = !rel.apkUrl.isNullOrBlank() && !rel.shaSumsUrl.isNullOrBlank()
+                            Button(
+                                onClick = {
+                                    if (canInstallInApp) onInstallAppUpdate(rel) else onOpenUrl(rel.htmlUrl)
+                                },
+                                enabled = !uiState.isDownloadingAppUpdate && !offlineMode
+                            ) {
+                                Text(
+                                    when {
+                                        uiState.isDownloadingAppUpdate -> "Загрузка…"
+                                        canInstallInApp -> "Обновить"
+                                        else -> "Открыть релиз"
+                                    }
+                                )
+                            }
+                        }
+                        if (uiState.isDownloadingAppUpdate) {
+                            if (uiState.appUpdateProgress < 0f) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = { uiState.appUpdateProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        if (!uiState.appUpdateStatus.isNullOrBlank()) {
                             Text(
-                                text = "Доступна новая версия Говоруна v${rel.version}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
+                                text = uiState.appUpdateStatus,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                            Text(
-                                text = "Текущая версия: v${uiState.currentAppVersion}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                            )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(onClick = { onOpenUrl(rel.apkUrl ?: rel.htmlUrl) }) {
-                            Text("Скачать")
+                        if (!uiState.appUpdateError.isNullOrBlank()) {
+                            Text(
+                                text = uiState.appUpdateError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GovorunCoral
+                            )
                         }
                     }
                 }
@@ -162,22 +202,6 @@ fun ModelsScreen(
                         color = GovorunCoral
                     )
                 }
-
-                if (uiState.engineStatus?.hasEngineUpdate == true) {
-                    val status = uiState.engineStatus
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Вышла новая версия движка dkaraush/tinyasr (${status.latestCommit.take(7)}: ${status.latestMessage}). Обновите APK в GitHub Releases.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
             }
         }
 
@@ -193,6 +217,7 @@ fun ModelsScreen(
                 hasUpdate = true,
                 isDownloading = uiState.downloadingModelId == vad.id,
                 downloadProgress = uiState.downloadProgress,
+                downloadDisabled = offlineMode || (uiState.downloadingModelId != null),
                 canDelete = false,
                 onDownload = { onDownloadModel(vad) },
                 onSelect = {},
@@ -221,6 +246,7 @@ fun ModelsScreen(
                 hasUpdate = uiState.hasUpdate(id),
                 isDownloading = uiState.downloadingModelId == id,
                 downloadProgress = uiState.downloadProgress,
+                downloadDisabled = offlineMode || (uiState.downloadingModelId != null),
                 canDelete = installed != null && id != activeModelId && id != "en-ru-uk",
                 onDownload = { if (remote != null) onDownloadModel(remote) },
                 onSelect = { onSelectModel(id) },
@@ -249,6 +275,7 @@ private fun ModelRowCard(
     hasUpdate: Boolean,
     isDownloading: Boolean,
     downloadProgress: Float,
+    downloadDisabled: Boolean,
     canDelete: Boolean,
     onDownload: () -> Unit,
     onSelect: () -> Unit,
@@ -307,20 +334,20 @@ private fun ModelRowCard(
                 when {
                     isDownloading -> {
                         Text(
-                            text = "${(downloadProgress * 100).toInt()}%",
+                            text = if (downloadProgress < 0f) "…" else "${(downloadProgress * 100).toInt()}%",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
                     !isInstalled -> {
-                        Button(onClick = onDownload) {
+                        Button(onClick = onDownload, enabled = !downloadDisabled) {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Скачать")
                         }
                     }
                     hasUpdate -> {
-                        Button(onClick = onDownload) {
+                        Button(onClick = onDownload, enabled = !downloadDisabled) {
                             Text("Обновить")
                         }
                     }
@@ -341,12 +368,20 @@ private fun ModelRowCard(
             }
 
             if (isDownloading) {
-                LinearProgressIndicator(
-                    progress = { downloadProgress.coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                )
+                if (downloadProgress < 0f) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { downloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                    )
+                }
             }
         }
     }

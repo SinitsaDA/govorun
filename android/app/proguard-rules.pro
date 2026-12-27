@@ -20,3 +20,10 @@
 -keepclasseswithmembers class ru.sinitsada.govorun.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class ru.sinitsada.govorun.data.**$$serializer { *; }
+-keepclassmembers class ru.sinitsada.govorun.data.** {
+    *** Companion;
+}
+-keepclasseswithmembers class ru.sinitsada.govorun.data.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}

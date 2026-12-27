@@ -418,5 +418,14 @@ data class RemoteEngineStatus(
 data class LocalModelsManifest(
     val models: Map<String, InstalledModelInfo> = emptyMap(),
     val vadSha: String? = null,
-    val lastCheckedAtMs: Long? = null
+    val vadIsBundled: Boolean = true,
+    val lastCheckedAtMs: Long? = null,
+    val cachedRemoteModels: List<RemoteTinyAsrModel> = emptyList(),
+    val cachedRemoteVad: RemoteTinyAsrModel? = null,
+    val cachedAppReleaseTag: String? = null,
+    val cachedAppReleaseVersion: String? = null,
+    val cachedAppReleaseHtmlUrl: String? = null,
+    val cachedAppReleaseApkUrl: String? = null,
+    val cachedAppReleaseApkName: String? = null,
+    val cachedAppReleaseShaSumsUrl: String? = null
 )

@@ -17,9 +17,9 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Тег релиза (например v1.1.0 или android-v1.1.0)'
+        description: 'Тег релиза (например v2.2.4 или android-v2.2.4)'
         type: string
-        default: 'v1.1.0'
+        default: 'v2.2.4'
 
 permissions:
   contents: write
@@ -96,16 +96,38 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) }}
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > /tmp/govorun-release.jks
+            KEYSTORE_PASS="$(printf '%s' "$KEYSTORE_PASS" | tr -d '\r\n')"
+            KEY_ALIAS="$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')"
+            KEY_PASS="$(printf '%s' "${KEY_PASS:-$KEYSTORE_PASS}" | tr -d '\r\n')"
+            if ! printf '%s' "$KEYSTORE_B64" | tr -d '\r\n\t ' | base64 --decode > /tmp/govorun-release.jks; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 failed to decode."
+              exit 1
+            fi
+            if [ ! -s /tmp/govorun-release.jks ]; then
+              echo "::error::Decoded keystore file is empty."
+              exit 1
+            fi
+            if ! ANDROID_STORE_PW="$KEYSTORE_PASS" keytool -list -keystore /tmp/govorun-release.jks -storepass:env ANDROID_STORE_PW >/dev/null 2>&1; then
+              echo "::error::Keystore failed to open — check ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD."
+              exit 1
+            fi
+            if ! ANDROID_STORE_PW="$KEYSTORE_PASS" keytool -list -keystore /tmp/govorun-release.jks -storepass:env ANDROID_STORE_PW -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+              echo "::error::Key alias not found in keystore — check ANDROID_KEY_ALIAS."
+              exit 1
+            fi
             echo "ANDROID_KEYSTORE_PATH=/tmp/govorun-release.jks" >> "$GITHUB_ENV"
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}" >> "$GITHUB_ENV"
-            echo "Using repository release signing keystore."
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "Verified permanent Govorun release signing keystore."
+          elif [ "$IS_RELEASE" = "true" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_* secrets! Refusing to publish a release signed with a temporary key."
+            exit 1
           else
-            echo "No release keystore secrets configured; generating temporary signing key."
+            echo "::warning::No release keystore secrets configured; generating temporary signing key for CI build only."
             keytool -genkeypair -v \
               -keystore /tmp/govorun-ephemeral.jks \
               -alias govorun \
@@ -122,7 +144,14 @@ jobs:
       - name: Assemble release APKs (arm64-v8a + universal)
         working-directory: android
         run: |
-          gradle assembleRelease -PsplitAbi=true --no-daemon
+          GRADLE_ARGS=(assembleRelease -PsplitAbi=true --no-daemon)
+          if [[ "${GITHUB_REF}" == refs/tags/v* || "${GITHUB_REF}" == refs/tags/android-v* ]]; then
+            RAW_TAG="${GITHUB_REF#refs/tags/}"
+            TAG_VER="${RAW_TAG#android-v}"
+            TAG_VER="${TAG_VER#v}"
+            GRADLE_ARGS+=("-PversionName=${TAG_VER}")
+          fi
+          gradle "${GRADLE_ARGS[@]}"
           mkdir -p ../dist/android
           cp app/build/outputs/apk/release/app-arm64-v8a-release.apk ../dist/android/Govorun-android-arm64.apk
           cp app/build/outputs/apk/release/app-universal-release.apk ../dist/android/Govorun-android-universal.apk
@@ -153,11 +182,13 @@ jobs:
             gh release upload "$TAG" \
               dist/android/Govorun-android-arm64.apk \
               dist/android/Govorun-android-universal.apk \
+              dist/android/SHA256SUMS.txt \
               --clobber
           else
             gh release create "$TAG" \
               dist/android/Govorun-android-arm64.apk \
               dist/android/Govorun-android-universal.apk \
+              dist/android/SHA256SUMS.txt \
               --title "Govorun $TAG" \
-              --notes "Нативное Android-приложение Govorun (голосовая клавиатура IME + локальный движок dkaraush/tinyasr)."
+              --notes "Нативное Android-приложение Govorun $TAG (голосовая клавиатура IME + локальный движок dkaraush/tinyasr ABI v9, автообновление APK и моделей с SHA-256)."
           fi

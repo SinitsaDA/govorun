@@ -51,6 +51,11 @@ jobs:
           }
           echo "version=$v" >> $env:GITHUB_OUTPUT
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          if ($tag) {
+            $cargoPath = "windows/Cargo.toml"
+            $updated = (Get-Content $cargoPath -Raw) -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$v`""
+            Set-Content -Path $cargoPath -Value $updated -NoNewline -Encoding utf8
+          }
           Write-Host "Building Govorun Windows v$v (tag='$tag')"
 
       - name: Install Rust (x64 + x86 MSVC)
@@ -154,7 +159,7 @@ jobs:
           Copy-Item windows/stage/common/Models/* windows/stage/zip-x86/Models/
           Compress-Archive -Path windows/stage/zip-x86/* -DestinationPath "windows/dist/Govorun-$ver-windows-x86.zip" -Force
 
-          $sums = Get-ChildItem windows/dist/* | Sort-Object Name | ForEach-Object {
+          $sums = Get-ChildItem windows/dist/* | Where-Object { $_.Name -ne 'SHA256SUMS-windows.txt' } | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($_.Name)"
           }

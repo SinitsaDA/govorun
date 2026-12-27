@@ -15,8 +15,8 @@ android {
         applicationId = "ru.sinitsada.govorun"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 15
-        versionName = (project.findProperty("versionName") as String?) ?: "2.2.2"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 16
+        versionName = (project.findProperty("versionName") as String?) ?: "2.2.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -72,6 +72,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            // Exclude x86/x86_64 transitive libs (e.g. Jetpack Compose libandroidx.graphics.path.so)
+            // because libtinyasr.so is built for ARM ABIs only; prevents wrong ABI selection in universal APK.
+            excludes += listOf("**/x86/**", "**/x86_64/**")
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

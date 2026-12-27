@@ -51,19 +51,25 @@ jobs:
         env:
           CERT_P12_B64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
+          IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/') || inputs.release_tag != '' }}
         run: |
           set -euo pipefail
           if [ -z "${CERT_P12_B64:-}" ] || [ -z "${CERT_PASS:-}" ]; then
-            echo "No macOS signing certificate secrets configured; using ad-hoc signing (-)."
+            if [ "$IS_RELEASE" = "true" ]; then
+              echo "::error::Missing MACOS_CERT_P12_BASE64 / MACOS_CERT_PASSWORD secrets! Refusing to publish an ad-hoc signed release (it would break macOS TCC permissions)."
+              exit 1
+            fi
+            echo "No macOS signing certificate secrets configured; using ad-hoc signing (-) for CI check only."
             exit 0
           fi
 
+          CERT_PASS="$(printf '%s' "$CERT_PASS" | tr -d '\r\n')"
           KEYCHAIN_PATH="$RUNNER_TEMP/govorun-signing.keychain-db"
           KEYCHAIN_PASS="$(uuidgen)"
           CERT_P12="$RUNNER_TEMP/govorun-cert.p12"
           CERT_PEM="$RUNNER_TEMP/govorun-cert.pem"
 
-          printf '%s' "$CERT_P12_B64" | base64 --decode > "$CERT_P12"
+          printf '%s' "$CERT_P12_B64" | tr -d '\r\n\t ' | base64 --decode > "$CERT_P12"
 
           # Extract leaf certificate SHA-1 & subject reliably (works for both self-signed and Developer ID)
           openssl pkcs12 -in "$CERT_P12" -clcerts -nokeys -passin env:CERT_PASS -out "$CERT_PEM" 2>/dev/null \
@@ -93,6 +99,15 @@ jobs:
 
       - name: Build Govorun.app and DMG installer
         run: |
+          TAG_VER="${{ inputs.release_tag }}"
+          if [ -z "$TAG_VER" ] && [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_VER="${GITHUB_REF_NAME}"
+          fi
+          if [ -n "$TAG_VER" ]; then
+            CLEAN_VER="${TAG_VER#macos-v}"
+            CLEAN_VER="${CLEAN_VER#v}"
+            export GOVORUN_APP_VERSION="$CLEAN_VER"
+          fi
           bash scripts/build-app.sh
           bash scripts/build-dmg.sh
           if [ -n "${GOVORUN_CODESIGN_ID:-}" ] && [ "${GOVORUN_CODESIGN_ID}" != "-" ]; then

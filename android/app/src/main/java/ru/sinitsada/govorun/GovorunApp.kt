@@ -36,7 +36,7 @@ class GovorunApp : Application() {
             ensureEngineReady()
             val s = settingsRepository.settings.value
             if (!s.offlineMode && s.autoCheckUpdates && modelManager.shouldAutoCheck()) {
-                modelManager.checkForUpdates()
+                modelManager.checkForUpdates(offlineMode = s.offlineMode)
             }
         }
     }

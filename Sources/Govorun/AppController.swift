@@ -112,7 +112,7 @@ final class AppController: ObservableObject {
         Task {
             await loadEngine()
             if !settingsStore.settings.offlineMode && settingsStore.settings.autoCheckUpdates && modelManager.shouldAutoCheck() {
-                await modelManager.checkForUpdates()
+                await modelManager.checkForUpdates(offlineMode: settingsStore.settings.offlineMode)
             }
         }
 
@@ -158,7 +158,7 @@ final class AppController: ObservableObject {
 
     func downloadOrUpdateModel(_ remote: RemoteTinyASRModel, activateAfter: Bool = false) async {
         do {
-            try await modelManager.downloadAndInstall(model: remote, validateWith: engine)
+            try await modelManager.downloadAndInstall(model: remote, validateWith: engine, offlineMode: settingsStore.settings.offlineMode)
             if remote.id == "silero_vad" {
                 await loadEngine()
             } else if activateAfter || settingsStore.settings.activeModelID == remote.id {
