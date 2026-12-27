@@ -30,27 +30,27 @@ pub fn current_app_version() -> &'static str {
 
 /// Compares dotted semantic versions like `"2.2.4"` vs `"2.2.1"`.
 pub fn is_newer_version(remote: &str, current: &str) -> bool {
-    let parse_parts = |s: &str| -> Option<(Vec<u32>, Option<&str>)> {
-        let clean = s
-            .trim()
+    fn parse_parts(s: &str) -> Option<(Vec<u32>, bool)> {
+        let trimmed = s.trim();
+        let clean = trimmed
             .strip_prefix('v')
-            .or_else(|| s.trim().strip_prefix('V'))
-            .unwrap_or_else(|| s.trim());
+            .or_else(|| trimmed.strip_prefix('V'))
+            .unwrap_or(trimmed);
         if clean.is_empty() {
             return None;
         }
-        let (core, pre) = match clean.split_once('-') {
-            Some((c, p)) => (c, if p.is_empty() { None } else { Some(p) }),
-            None => (clean, None),
+        let (core, has_pre) = match clean.split_once('-') {
+            Some((c, p)) => (c, !p.is_empty()),
+            None => (clean, false),
         };
         let mut nums = Vec::new();
         for seg in core.split('.') {
             let n = seg.parse::<u32>().ok()?;
             nums.push(n);
         }
-        Some((nums, pre))
-    };
-    let (Some((r, r_pre)), Some((c, c_pre))) = (parse_parts(remote), parse_parts(current)) else {
+        Some((nums, has_pre))
+    }
+    let (Some((r, r_has_pre)), Some((c, c_has_pre))) = (parse_parts(remote), parse_parts(current)) else {
         return false;
     };
     let len = r.len().max(c.len());
@@ -61,7 +61,7 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
             return rv > cv;
         }
     }
-    r_pre.is_none() && c_pre.is_some()
+    !r_has_pre && c_has_pre
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
